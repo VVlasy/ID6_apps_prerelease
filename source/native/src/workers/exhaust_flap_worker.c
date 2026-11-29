@@ -10,13 +10,17 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 /* Exhaust flap worker with a hold.
  *
@@ -28,10 +32,21 @@
  * HOLD_FAIL_EXIT cycles (ignition off, cable out), or HOLD_MAX_MS passes. A held "closed" is handed
  * back to the DME while engine speed is above RPM_GUARD_ON, and resumes below RPM_GUARD_OFF; with no
  * engine speed reading for RPM_MISSING_CYCLES cycles it is also handed back, as the iDrive 7 port does.
- * The hold state is a single line in /dev/shmem, gone on reboot. */
+ * The hold state is a single line in /dev/shmem, gone on reboot.
+ *
+ * The hold child is forked before the first request, while this process still has one thread: the MOST
+ * tunnel's DSI library starts a thread that is never stopped, and QNX 6.5 refuses fork() in a
+ * multithreaded process (ENOSYS). It waits on a pipe for the verdict and exits on EOF. The child itself
+ * never opens a link: the tunnel cannot be reopened within one process, so each cycle runs this
+ * executable again as a one-shot (--cycle), which reaches the DME over ENET or MOST exactly as a press
+ * does, and reads its single result line. */
 
 enum { HOLD_PERIOD_MS = 8000, HOLD_MIN_PERIOD_MS = 1000, HOLD_MAX_MS = 3*60*60*1000,
-       HOLD_FAIL_EXIT = 6, RPM_GUARD_ON = 4000, RPM_GUARD_OFF = 3500, RPM_MISSING_CYCLES = 2 };
+       HOLD_FAIL_EXIT = 6, RPM_GUARD_ON = 4000, RPM_GUARD_OFF = 3500, RPM_MISSING_CYCLES = 2,
+       CYCLE_MAX_MS = 20000 };   /* hard bound on one --cycle run; its own timeouts end it sooner */
+
+/* What a hold needs to run its cycles. host and self point into argv, which the child keeps. */
+struct hold_cfg { const char *self; const char *host; unsigned port; int transport; unsigned mode; unsigned period_ms; };
 #ifdef __QNX__
 static const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";
 #else
@@ -107,12 +122,12 @@ static int read_rpm(struct diag_link *link) {
 }
 
 /* Hold file: one line, written in one call. rename() is not available on /dev/shmem. */
-static void write_hold(unsigned mode, pid_t pid, int form, unsigned cycles, const char *last) {
+static void write_hold(unsigned mode, pid_t pid, int form, unsigned cycles, unsigned period_ms, const char *last) {
     char line[200];
     int fd = open(kHoldFile, O_WRONLY | O_CREAT | O_TRUNC, 0644), n;
     if (fd < 0) return;
     n = snprintf(line, sizeof line, "mode=%u pid=%ld form=%d cycles=%u period_ms=%u last=%s\n",
-                 mode, (long)pid, form, cycles, (unsigned)HOLD_PERIOD_MS, last);
+                 mode, (long)pid, form, cycles, period_ms, last);
     if (n > 0) { ssize_t w = write(fd, line, (size_t)n); (void)w; }
     close(fd);
 }
@@ -136,51 +151,118 @@ static void stop_existing_hold(void) {
     if (read_hold(&mode, &pid) && pid > 0 && pid != getpid()) kill(pid, SIGTERM);
     unlink(kHoldFile);
 }
+/* The hold line is this process's own, or there is none. A hold that was replaced while it was in the
+ * middle of a request must not write over its successor's line on the way out. */
+static int hold_line_free_or_mine(void) {
+    unsigned mode;
+    pid_t pid;
+    return !read_hold(&mode, &pid) || pid == getpid();
+}
 
 static void hold_pause(unsigned ms) {
     uint64_t until = bd_mono_ms() + ms, now;
     while (diag_running && (now = bd_mono_ms()) < until) poll(0, 0, (int)(until - now));
 }
 
+/* One hold cycle: run this executable as a one-shot (--cycle) and read its line
+ *   rpm=<n|-1> form=<f> sent=<mode> result=<text>
+ * 1 when the DME confirmed. *form follows the form that worked; *rpm is -1 without a reading. */
+static int run_cycle(const struct hold_cfg *hc, unsigned want, int *form, int *rpm, unsigned *sent,
+                     char *result, size_t cap) {
+    const char *args[16];
+    char want_s[12], form_s[12], port_s[12], buf[256];
+    int n = 0, out[2], status = 0, rc;
+    size_t used = 0;
+    pid_t pid;
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t at;
+    sigset_t all, none;
+    uint64_t deadline;
+    const char *p;
+    *rpm = -1; *sent = want; result[0] = 0;
+    snprintf(want_s, sizeof want_s, "%u", want);
+    snprintf(form_s, sizeof form_s, "%d", *form);
+    snprintf(port_s, sizeof port_s, "%u", hc->port);
+    args[n++] = hc->self; args[n++] = "--cycle";
+    if (hc->mode == 2) args[n++] = "--guard";
+    args[n++] = "--flap"; args[n++] = want_s;
+    args[n++] = "--form"; args[n++] = form_s;
+    if (hc->host) { args[n++] = "--host"; args[n++] = hc->host; args[n++] = "--port"; args[n++] = port_s; }
+    if (hc->transport == DIAG_HSFZ) { args[n++] = "--transport"; args[n++] = "hsfz"; }
+    else if (hc->transport == DIAG_MOST) { args[n++] = "--transport"; args[n++] = "most"; }
+    args[n] = 0;
+    if (pipe(out) < 0) { snprintf(result, cap, "no pipe"); return 0; }
+    posix_spawn_file_actions_init(&fa);
+    posix_spawnattr_init(&at);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&fa, out[1], 1);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addclose(&fa, out[0]);
+    posix_spawn_file_actions_addclose(&fa, out[1]);
+    sigfillset(&all); sigemptyset(&none);
+    posix_spawnattr_setsigdefault(&at, &all);
+    posix_spawnattr_setsigmask(&at, &none);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    rc = posix_spawn(&pid, hc->self, &fa, &at, (char *const *)args, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
+    close(out[1]);
+    if (rc != 0) { close(out[0]); snprintf(result, cap, "cannot start %s", hc->self); return 0; }
+    deadline = bd_mono_ms() + CYCLE_MAX_MS;
+    for (;;) {
+        struct pollfd pf;
+        uint64_t now = bd_mono_ms();
+        ssize_t r;
+        if (now >= deadline || !diag_running) { kill(pid, SIGTERM); break; }
+        pf.fd = out[0]; pf.events = POLLIN; pf.revents = 0;
+        if (poll(&pf, 1, (int)(deadline - now)) <= 0) continue;   /* EINTR: re-check diag_running */
+        r = read(out[0], buf + used, sizeof buf - 1 - used);
+        if (r > 0) { used += (size_t)r; if (used >= sizeof buf - 1) break; }
+        else if (r == 0 || errno != EINTR) break;
+    }
+    close(out[0]);
+    waitpid(pid, &status, 0);
+    buf[used] = 0;
+    if ((p = strstr(buf, "rpm=")) != 0) *rpm = atoi(p + 4);
+    if ((p = strstr(buf, "form=")) != 0) { int f = atoi(p + 5); if (f >= 0 && f <= 2) *form = f; }
+    if ((p = strstr(buf, "sent=")) != 0) { int m = atoi(p + 5); if (m >= 0 && m <= 2) *sent = (unsigned)m; }
+    if ((p = strstr(buf, "result=")) != 0) {
+        size_t len = strcspn(p + 7, "\r\n");
+        if (len >= cap) len = cap - 1;
+        memcpy(result, p + 7, len);
+        result[len] = 0;
+    } else snprintf(result, cap, used ? "unexpected output" : "no output");
+    return !strncmp(result, "Confirmed:", 10);
+}
+
 /* The detached hold. Returns when the hold ends; the caller exits. */
-static void hold_loop(const struct diag_link_cfg *cfg, unsigned mode, int form, unsigned period_ms) {
+static void hold_loop(const struct hold_cfg *hc, int form) {
     uint64_t started = bd_mono_ms();
-    unsigned fails = 0, cycles = 0, rpm_missing = 0;
+    unsigned fails = 0, cycles = 0, rpm_missing = 0, mode = hc->mode;
     int guard = 0;
-    char last[96] = "started";
-    write_hold(mode, getpid(), form, 0, last);
+    char last[96] = "started", result[80];
+    if (hold_line_free_or_mine()) write_hold(mode, getpid(), form, 0, hc->period_ms, last);
     while (diag_running) {
-        unsigned fmode;
+        unsigned fmode, want = mode, sent;
         pid_t fpid;
-        struct diag_link link;
-        int ok = 0;
-        hold_pause(period_ms);
+        int ok, rpm;
+        hold_pause(hc->period_ms);
         if (!diag_running || bd_mono_ms() - started > (uint64_t)HOLD_MAX_MS) break;
         if (!read_hold(&fmode, &fpid) || fpid != getpid() || fmode != mode) return;  /* replaced or released */
-        diag_link_init(&link, cfg);
-        if (diag_link_reserve_oneshot(&link) && diag_link_up(&link)) {
-            unsigned want = mode, negative;
-            int rpm = -1, r;
-            if (mode == 2) {
-                rpm = read_rpm(&link);
-                if (rpm < 0) { if (++rpm_missing >= RPM_MISSING_CYCLES) want = 0; }
-                else {
-                    rpm_missing = 0;
-                    if (rpm >= RPM_GUARD_ON) guard = 1;
-                    else if (rpm <= RPM_GUARD_OFF) guard = 0;
-                    if (guard) want = 0;
-                }
+        if (mode == 2 && (guard || rpm_missing >= RPM_MISSING_CYCLES)) want = 0;
+        ok = run_cycle(hc, want, &form, &rpm, &sent, result, sizeof result);
+        if (mode == 2) {
+            if (rpm < 0) ++rpm_missing;
+            else {
+                rpm_missing = 0;
+                if (rpm >= RPM_GUARD_ON) guard = 1;
+                else if (rpm <= RPM_GUARD_OFF) guard = 0;
             }
-            r = send_flap(&link, want, &form, &negative);
-            ok = r == 1;
-            if (r == 1) snprintf(last, sizeof last, "sent %s rpm=%d", want == mode ? labels[mode] : "auto (rpm guard)", rpm);
-            else if (r == 0) snprintf(last, sizeof last, "refused NRC %02X", negative);
-            else snprintf(last, sizeof last, "no reply");
-        } else snprintf(last, sizeof last, "link unavailable");
-        diag_link_close(&link);
+        }
+        snprintf(last, sizeof last, "%s%s rpm=%d", result, sent != mode ? " (rpm guard)" : "", rpm);
         fails = ok ? 0 : fails + 1;
         ++cycles;
-        write_hold(mode, getpid(), form, cycles, last);
+        if (hold_line_free_or_mine()) write_hold(mode, getpid(), form, cycles, hc->period_ms, last);
         if (fails >= HOLD_FAIL_EXIT) break;
     }
     /* Ending on our own terms: remove the hold line if it is still ours. */
@@ -191,29 +273,68 @@ static void hold_loop(const struct diag_link_cfg *cfg, unsigned mode, int form, 
     }
 }
 
-/* Detach the hold from the plugin: the plugin reaps its direct child and reads the pipe to EOF, so the
- * child that stays must not keep either. 1 in the parent, 0 in the detached child, -1 when fork failed. */
-static int detach(void) {
+/* The verdict handed to the hold child once the DME has confirmed: the form that worked. */
+struct hold_go { unsigned magic; int form; };
+enum { HOLD_GO_MAGIC = 0x484f4c44u };
+
+/* Fork the hold child now, before any request. The plugin reaps its direct child and reads the pipe to
+ * EOF, so the child leaves the plugin's session and file descriptors at once, then waits for the verdict.
+ * Returns the verdict pipe's write end in the parent (and the child's pid), -1 when no child could be
+ * made; the child itself never returns. */
+static int prefork_hold(const struct hold_cfg *hc, pid_t *child) {
+    int channel[2];
     pid_t pid;
+    struct hold_go go;
+    size_t have = 0;
+    if (pipe(channel) < 0) return -1;
     fflush(stdout);
     pid = fork();
-    if (pid < 0) return -1;
-    if (pid > 0) return 1;
+    if (pid < 0) { close(channel[0]); close(channel[1]); return -1; }
+    if (pid > 0) { close(channel[0]); *child = pid; return channel[1]; }
+    close(channel[1]);
     setsid();
     signal(SIGHUP, SIG_IGN);
     {
         int null = open("/dev/null", O_RDWR);
-        if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); if (null > 2) close(null); }
+        if (null >= 0) {
+            dup2(null, 0); dup2(null, 1);
+#ifndef HOLD_KEEP_STDERR   /* host debugging only: see the child's messages */
+            dup2(null, 2);
+#endif
+            if (null > 2) close(null);
+        }
     }
-    return 0;
+    while (have < sizeof go && diag_running) {
+        ssize_t n = read(channel[0], (char *)&go + have, sizeof go - have);
+        if (n > 0) have += (size_t)n;
+        else if (n == 0 || errno != EINTR) break;
+    }
+    close(channel[0]);
+    if (have == sizeof go && go.magic == HOLD_GO_MAGIC && diag_running && go.form >= 0 && go.form <= 2)
+        hold_loop(hc, go.form);
+    _exit(0);
+}
+
+/* This executable's path for the hold's cycles: argv[0] as the plugin gives it (absolute). A bare name
+ * cannot be run again safely, so such a press gets no hold. */
+static const char *self_path(const char *argv0, char *buf, size_t cap) {
+    if (!argv0 || !strchr(argv0, '/')) return 0;
+    if (argv0[0] == '/') return argv0;
+    if (!getcwd(buf, cap) || strlen(buf) + strlen(argv0) + 2 > cap) return 0;
+    strcat(buf, "/");
+    strcat(buf, argv0);
+    return buf;
 }
 
 int main(int argc, char **argv) {
-    const char *host = 0;
-    unsigned port = 6801, mode = 3, negative = 0, period_ms = HOLD_PERIOD_MS;
-    int i, transport = DIAG_AUTO, once = 0, form = 0, result = -1;
+    const char *host = 0, *self, *text;
+    unsigned port = 6801, mode = 3, want, negative = 0, period_ms = HOLD_PERIOD_MS;
+    int i, transport = DIAG_AUTO, once = 0, cycle = 0, guard = 0, form = 0, result = -1, rpm = -1, hold_fd = -1;
+    pid_t hold_pid = -1;
+    char selfbuf[512], line[160];
     struct diag_link link;
     struct diag_link_cfg cfg;
+    struct hold_cfg hc;
 
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--host") && i+1 < argc && !host) host = argv[++i];
@@ -221,6 +342,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--flap") && i+1 < argc && mode == 3) mode = number(argv[++i], 0, 2);
         else if (!strcmp(argv[i], "--once")) once = 1;                       /* no hold: the upstream behaviour */
         else if (!strcmp(argv[i], "--period") && i+1 < argc) period_ms = number(argv[++i], HOLD_MIN_PERIOD_MS, 600000);
+        else if (!strcmp(argv[i], "--cycle")) cycle = once = 1;              /* one hold cycle: one line, no hold */
+        else if (!strcmp(argv[i], "--guard")) guard = 1;                     /* with --cycle: auto above RPM_GUARD_ON */
+        else if (!strcmp(argv[i], "--form") && i+1 < argc) form = (int)number(argv[++i], 0, 2);
         else if (!strcmp(argv[i], "--transport") && i+1 < argc && !strcmp(argv[i+1], "hsfz")) {
             transport = DIAG_HSFZ; ++i;
         } else if (!strcmp(argv[i], "--transport") && i+1 < argc && !strcmp(argv[i+1], "most")) {
@@ -228,6 +352,7 @@ int main(int argc, char **argv) {
         } else return 2;
     }
     if (mode == 3 || (!host && transport == DIAG_HSFZ)) return 2;
+    want = mode;
     diag_link_signals();
     memset(&cfg, 0, sizeof cfg);
     cfg.host = host;
@@ -236,30 +361,50 @@ int main(int argc, char **argv) {
     cfg.kind = DIAG_ONESHOT;
     cfg.dsi_name = "exhaustflap";
 
-    /* Any press ends the previous hold first, so the request below is the only one in flight. */
-    stop_existing_hold();
+    if (!cycle) {
+        /* Any press ends the previous hold first, so the request below is the only one in flight. */
+        stop_existing_hold();
+        self = self_path(argv[0], selfbuf, sizeof selfbuf);
+        if (mode != 0 && !once) {
+            if (!self) fputs("hold not possible: run with a path\n", stderr);
+            else {
+                memset(&hc, 0, sizeof hc);
+                hc.self = self; hc.host = host; hc.port = port; hc.transport = transport;
+                hc.mode = mode; hc.period_ms = period_ms;
+                /* The hold child must exist before the link is opened: a MOST tunnel leaves a thread behind. */
+                hold_fd = prefork_hold(&hc, &hold_pid);
+            }
+        }
+    }
 
     diag_link_init(&link, &cfg);
-    if (!diag_link_reserve_oneshot(&link)) {
-        puts("Diagnostics busy. Wait a moment and try again.");
-        return 0;
-    }
-    if (diag_link_up(&link)) {
-        result = send_flap(&link, mode, &form, &negative);
-        if (result == 1) printf("Confirmed: %s\n", labels[mode]);
-        else if (result == 0) printf("%s refused by DME (NRC %02X)\n", labels[mode], negative);
-        else printf("%s: no DME reply\n", labels[mode]);
-    } else puts("Diagnostic gateway unavailable");
+    if (!diag_link_reserve_oneshot(&link)) text = "Diagnostics busy. Wait a moment and try again.";
+    else if (diag_link_up(&link)) {
+        if (cycle && guard) {
+            rpm = read_rpm(&link);
+            if (rpm >= RPM_GUARD_ON) want = 0;
+        }
+        result = send_flap(&link, want, &form, &negative);
+        if (result == 1) snprintf(line, sizeof line, "Confirmed: %s", labels[want]);
+        else if (result == 0) snprintf(line, sizeof line, "%s refused by DME (NRC %02X)", labels[want], negative);
+        else snprintf(line, sizeof line, "%s: no DME reply", labels[want]);
+        text = line;
+    } else text = "Diagnostic gateway unavailable";
+    if (cycle) printf("rpm=%d form=%d sent=%u result=%s\n", rpm, form, want, text);
+    else puts(text);
     result_done();
-    /* The MOST tunnel runs a thread; close the link before any fork. */
     diag_link_close(&link);
 
-    if (mode != 0 && result == 1 && !once && diag_running) {
-        int role = detach();
-        if (role == 0) {
-            hold_loop(&cfg, mode, form, period_ms);
-            _exit(0);
+    if (hold_fd >= 0) {
+        if (result == 1 && diag_running) {
+            struct hold_go go;
+            go.magic = HOLD_GO_MAGIC; go.form = form;
+            /* The line carries the child's pid before this process is gone, so an immediate next press
+             * finds the hold to stop. */
+            write_hold(mode, hold_pid, form, 0, period_ms, "starting");
+            if (write(hold_fd, &go, sizeof go) != (ssize_t)sizeof go) unlink(kHoldFile);
         }
+        close(hold_fd);   /* EOF: a child that got no verdict exits */
     }
     return 0;
 }

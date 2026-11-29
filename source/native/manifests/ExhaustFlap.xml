@@ -1,0 +1,91 @@
+<?xml version='1.0' encoding='utf-8'?>
+<pluginApps>
+  <pluginApp applicationType="VehicleInformation" applicationWeight="212" text="Exhaust Flap">
+    <entryButton id="1" action="10">
+      <properties>
+        <property id="23" value="2" />
+      </properties>
+    </entryButton>
+    <actions>
+      <hmiAction id="10" target="100" />
+      <raAction id="25" />
+      <raAction id="26" />
+      <raAction id="27" />
+    </actions>
+    <models>
+      <raDataModel id="51" modelType="Richtext" />
+      <imageIdModel id="65" imageId="56014" />
+      <imageIdModel id="66" imageId="56200" />
+      <imageIdModel id="67" imageId="56202" />
+      <imageIdModel id="68" imageId="56204" />
+    </models>
+    <hmiStates>
+      <hmiState id="100" text="Exhaust Flap">
+        <components>
+          <image id="230" model="66">
+            <properties>
+              <property id="20" value="52" />
+              <property id="21" value="130" />
+              <property id="9" value="320" />
+              <property id="10" value="168" />
+              <property id="2" value="false" />
+              <property id="3" value="true" />
+            </properties>
+          </image>
+          <button id="215" action="26" imageModel="65">
+            <properties>
+              <property id="20" value="52" />
+              <property id="21" value="130" />
+              <property id="9" value="320" />
+              <property id="10" value="168" />
+            </properties>
+          </button>
+          <image id="231" model="67">
+            <properties>
+              <property id="20" value="384" />
+              <property id="21" value="130" />
+              <property id="9" value="320" />
+              <property id="10" value="168" />
+              <property id="2" value="false" />
+              <property id="3" value="true" />
+            </properties>
+          </image>
+          <button id="216" action="25" imageModel="65">
+            <properties>
+              <property id="20" value="384" />
+              <property id="21" value="130" />
+              <property id="9" value="320" />
+              <property id="10" value="168" />
+            </properties>
+          </button>
+          <image id="232" model="68">
+            <properties>
+              <property id="20" value="716" />
+              <property id="21" value="130" />
+              <property id="9" value="320" />
+              <property id="10" value="168" />
+              <property id="2" value="false" />
+              <property id="3" value="true" />
+            </properties>
+          </image>
+          <button id="217" action="27" imageModel="65">
+            <properties>
+              <property id="20" value="716" />
+              <property id="21" value="130" />
+              <property id="9" value="320" />
+              <property id="10" value="168" />
+            </properties>
+          </button>
+          <label id="321" model="51">
+            <properties>
+              <property id="20" value="35" />
+              <property id="21" value="360" />
+              <property id="9" value="1020" />
+              <property id="10" value="50" />
+            </properties>
+          </label>
+        </components>
+      </hmiState>
+    </hmiStates>
+  </pluginApp>
+</pluginApps>
