@@ -3,6 +3,8 @@
 Layout is the 8:3 logical layout (1280 x 480 / 1440 x 540) that MHD+ Suite's flap page uses.
 Connector 121 and weight 212 are unused by the other apps. Image ids match the plugin: Open 56200/1,
 Auto 56202/3, Closed 56204/5 (even resting, odd selected), 56014 transparent button face.
+RHMI property 22 (bookmarkable) is set on the entry and on the three tiles so the iDrive favourite buttons
+can store them; upstream apps only set 23 (speakable). Whether the HMI fires a stored tile is tested on the car.
 """
 import argparse
 from io import BytesIO
@@ -63,7 +65,9 @@ def main():
     doc = ET.Element("pluginApps")
     app = ET.SubElement(doc, "pluginApp", applicationType="VehicleInformation", applicationWeight=str(WEIGHT), text=TITLE)
     entry = ET.SubElement(app, "entryButton", id="1", action="10")
-    ET.SubElement(ET.SubElement(entry, "properties"), "property", id="23", value="2")
+    entry_props = ET.SubElement(entry, "properties")
+    ET.SubElement(entry_props, "property", id="22", value="true")   # bookmarkable: favourite buttons may store the entry
+    ET.SubElement(entry_props, "property", id="23", value="2")
     actions = ET.SubElement(app, "actions")
     ET.SubElement(actions, "hmiAction", id="10", target="100")
     for action in (25, 26, 27):
@@ -78,7 +82,9 @@ def main():
     # left to right: Open (action 26), Auto (25), Closed (27), as on MHD+ Suite's flap page
     for index, (x, action) in enumerate(((52, 26), (384, 25), (716, 27))):
         position(ET.SubElement(group, "image", id=str(230 + index), model=str(66 + index)), x, 130, W, H, artwork=True)
-        position(ET.SubElement(group, "button", id=str(215 + index), action=str(action), imageModel="65"), x, 130, W, H)
+        button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), imageModel="65")
+        position(button, x, 130, W, H)
+        ET.SubElement(button.find("properties"), "property", id="22", value="true")   # bookmarkable tile
     position(ET.SubElement(group, "label", id="321", model="51"), 35, 360, 1020, 50)
     ET.indent(doc, space="  ")
     ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)

@@ -3,6 +3,7 @@
   <pluginApp applicationType="VehicleInformation" applicationWeight="212" text="Exhaust Flap">
     <entryButton id="1" action="10">
       <properties>
+        <property id="22" value="true" />
         <property id="23" value="2" />
       </properties>
     </entryButton>
@@ -38,6 +39,7 @@
               <property id="21" value="130" />
               <property id="9" value="320" />
               <property id="10" value="168" />
+              <property id="22" value="true" />
             </properties>
           </button>
           <image id="231" model="67">
@@ -56,6 +58,7 @@
               <property id="21" value="130" />
               <property id="9" value="320" />
               <property id="10" value="168" />
+              <property id="22" value="true" />
             </properties>
           </button>
           <image id="232" model="68">
@@ -74,6 +77,7 @@
               <property id="21" value="130" />
               <property id="9" value="320" />
               <property id="10" value="168" />
+              <property id="22" value="true" />
             </properties>
           </button>
           <label id="321" model="51">
