@@ -89,10 +89,10 @@
           </image>
           <image id="232" model="68">
             <properties>
-              <property id="20" value="665" />
-              <property id="21" value="274" />
-              <property id="9" value="469" />
-              <property id="10" value="114" />
+              <property id="20" value="570" />
+              <property id="21" value="281" />
+              <property id="9" value="180" />
+              <property id="10" value="82" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>
