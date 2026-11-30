@@ -13,6 +13,7 @@ request runs, and two native text buttons: Open / Close (action 26) and Auto (ac
 (56200-56205), as on MHD+ Suite's page.
 """
 import argparse
+import os
 from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -332,7 +333,7 @@ from PIL import ImageFilter
 BW, BH = 600, 320                     # the placeholder car is drawn in these units
 RW, RH = 660, 352                     # the car image on the page (layout units)
 FADE, PULSE = 10, 8
-ARRIVE = 12                           # arrival frames, 56400..56411 (kArrive in exhaust_flap.cpp)
+ARRIVE = 12                           # arrival frames per car, 56540 + 100 * n .. (kArrive in exhaust_flap.cpp)
 BUTTON_INSET = 20                     # the focus box starts this far left of the text column
 MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the first (kMaxCars, kCarAction in exhaust_flap.cpp)
 TITLE_SIZE, TITLE_FONT = (520, 84), 62
@@ -423,13 +424,20 @@ def rear_car(paint, scale=4):
 
 
 def supplied_car(path, tips_text):
-    car = Image.open(path).convert("RGBA")
-    car = car.crop(car.getbbox())
+    """The picture fitted into the car area (bottom-aligned, centred), its tailpipes in page units, and a function that
+    places another image of the same size (an arrival frame) exactly the same way."""
+    src = Image.open(path).convert("RGBA")
+    bbox = src.getbbox()
+    car = src.crop(bbox)
     k = min(RW / car.width, RH / car.height)
     w, h = int(car.width * k), int(car.height * k)
     canvas = Image.new("RGBA", (RW, RH))
     ox, oy = (RW - w) // 2, RH - h
     canvas.alpha_composite(car.resize((w, h), Image.LANCZOS), (ox, oy))
+    def place(frame):
+        out = Image.new("RGBA", (RW, RH))
+        out.alpha_composite(frame.convert("RGBA").crop(bbox).resize((w, h), Image.LANCZOS), (ox, oy))
+        return out
     tips = []
     for part in tips_text.split(";"):
         v = [float(t) for t in part.split(",")]
@@ -438,7 +446,7 @@ def supplied_car(path, tips_text):
         if len(v) == 8:                      # a close-up: the pipe opening inside the rim, same units
             tip += (ox + v[4] * w, oy + v[5] * h, v[6] * w, v[7] * w)
         tips.append(tip)
-    return canvas, tuple(tips)
+    return canvas, tuple(tips), place
 
 
 def overlay_box(tips):
@@ -524,23 +532,6 @@ def close_accent(tips, box, kind, a, pulse, scale):
     return out.resize((x1 - x0, y1 - y0), Image.LANCZOS)
 
 
-def arrival_frame(car, t):
-    """The still car at arrival time t (0 = start, 1 = in place): it grows from 62 % about its ground point, drifts in
-    from the right and fades in, eased like the eDRIVE page's car."""
-    e = t * t * (3 - 2 * t)
-    box = car.getbbox() or (0, 0, car.width, car.height)
-    gx, gy = (box[0] + box[2]) / 2.0, box[3]                     # the ground point under the car
-    k = 0.62 + 0.38 * e
-    w, h = max(1, int(car.width * k)), max(1, int(car.height * k))
-    layer = car.resize((w, h), Image.LANCZOS)
-    alpha = layer.split()[3].point(lambda v: int(v * min(1.0, 0.08 + 0.92 * e)))
-    layer.putalpha(alpha)
-    out = Image.new("RGBA", car.size)
-    x = int(gx - gx * k + 70 * (1 - e)); y = int(gy - gy * k)
-    out.alpha_composite(layer, (max(0, x), max(0, y)))
-    return out
-
-
 def build_rear(args):
     manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()
     manifest.find("name").text = NAME
@@ -560,12 +551,19 @@ def build_rear(args):
         raise SystemExit("give each --car its own --tips (x,y,r;... normalised to that image), at most %d cars" % MAX_CARS)
     cars = []
     for index, (path, tips_text) in enumerate(zip(paths, tip_texts)):
+        frames = []
         if str(path) == "drawn":
             car = rear_car(tuple(int(v) for v in args.paint.split(",")))
             tips = tuple((x * RW / BW, y * RH / BH, r * RW / BW, r * 0.9 * RW / BW) for x, y, r in REAR_TIPS)
         else:
-            car, tips = supplied_car(path, tips_text)
-        cars.append((names[index] if index < len(names) else path.stem, car, tips, str(path) != "drawn"))
+            car, tips, place = supplied_car(path, tips_text)
+            fdir = (args.car_frames or [])[index] if index < len(args.car_frames or []) else "-"
+            if fdir != "-":
+                files = sorted(f for f in os.listdir(fdir) if f.endswith(".png"))
+                if len(files) != ARRIVE:
+                    raise SystemExit("%s: %d frames, the plugin plays exactly %d" % (fdir, len(files), ARRIVE))
+                frames = [place(Image.open(os.path.join(fdir, f))) for f in files]
+        cars.append((names[index] if index < len(names) else path.stem, car, tips, str(path) != "drawn", frames))
     box = (0, 0, RW, RH)
     CX, CY = 570, 36                                                         # where the car sits on the page
     LX = 40                                                                  # left column, as on the HMI's own pages
@@ -590,7 +588,7 @@ def build_rear(args):
     page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
     if choices:
         options = ET.SubElement(page, "optionComponents")
-        for i, (name, _, _, _) in enumerate(choices):
+        for i, (name, _, _, _, _) in enumerate(choices):
             ET.SubElement(options, "button", id=str(40 + i), action=str(CAR_ACTION + i), text="Car: " + name)
     group = ET.SubElement(page, "components")
     position(ET.SubElement(group, "image", id="230", model="66"), LX, 40, *TITLE_SIZE, artwork=True)
@@ -618,13 +616,16 @@ def build_rear(args):
     for identifier, text, rgb in ((56340, "Open", TITLE_OPEN), (56341, "Closed", TITLE_CLOSED), (56342, "Auto", TITLE_AUTO),
                                   (56343, "", TITLE_AUTO)):
         images[identifier] = title_image(text, rgb, title_font, TITLE_SIZE)
-    for i in range(0 if args.no_arrival else ARRIVE):        # 56400..56411: the first car arrives; 56500 is the last step
-        images[56400 + i] = arrival_frame(cars[0][1], i / ARRIVE)
     import math
     photos = set()
-    for n, (_, car, tips, photo) in enumerate(cars):         # car n: its image and accents 100 * n above car 0's
+    arrive_mask = 0
+    for n, (_, car, tips, photo, frames) in enumerate(cars):  # car n: its image and accents 100 * n above car 0's
         o = 100 * n
         images[56500 + o] = car
+        for i, frame in enumerate(frames):                   # +40..+51: its arrival, when it has one (a 3D render)
+            images[56540 + o + i] = frame
+        if frames:
+            arrive_mask |= 1 << n
         if photo:
             photos.add(56500 + o)
         images[56510 + o] = accent(tips, box, "open", 0.0)
@@ -638,8 +639,10 @@ def build_rear(args):
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
         for identifier, image in sorted(images.items()):
             archive.writestr(f"{identifier}.png", png_bytes(image, full=identifier in photos))
+    if args.settings:                                        # the page's settings, installed as animation.txt
+        Path(args.settings).write_text("frame_ms=40 pulse=1 pulse_ms=110 arrive=%d arrive_ms=80 auto_off=1\n" % arrive_mask)
     print("wrote", args.manifests / f"{NAME}.xml", args.images,
-          "(%d images; cars: %s)" % (len(images), ", ".join(c[0] for c in cars)))
+          "(%d images; cars: %s; arrival for car mask %d)" % (len(images), ", ".join(c[0] for c in cars), arrive_mask))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -657,8 +660,9 @@ def main():
                         "normalised 0..1 as x,y,r;x,y,r;... (r relative to the image width)")
     parser.add_argument("--car", type=Path, action="append", default=None, help="RGBA PNG of a car; repeat for more (the first is "
                         "the default, the others are picked from the OPTION menu; 'drawn' is a drawn placeholder). Rear layout")
-    parser.add_argument("--no-arrival", action="store_true", help="rear layout: no arrival frames (a plugin built with "
-                        "EXHAUST_FLAP_ARRIVAL=0, such as Exhaust Flap Classic)")
+    parser.add_argument("--car-frames", action="append", default=None, help="for each --car: a folder with its 12 arrival "
+                        "frames (rendered with the picture's camera, same size as the picture), or - for none")
+    parser.add_argument("--settings", default=None, help="write the page's default settings (animation.txt) here")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
     args = parser.parse_args()
     global NAME, TITLE, CONNECTOR, WEIGHT

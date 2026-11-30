@@ -1,7 +1,7 @@
 // Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap, laid out like iDrive 6's own mode pages: the state title in
 // its colour (orange Open, blue Closed, grey Auto), two description lines and the buttons (Open or Close, Auto) on the
-// left, the car seen from behind on the right. When the page comes up the car arrives (12 frames, dolly zoom with fade),
-// then the accent fades in on a transparent strip over its tailpipes: the bores glow warm and breathe while the flap is
+// left, the car seen from behind on the right. A picture rendered from the unit's own 3D car has an arrival (12 frames
+// of a camera swinging in, with fade) played when the page comes up; then the accent fades in over the tailpipes: the bores glow warm and breathe while the flap is
 // held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. A change fades the old accent out
 // first. Pace and switches from animation.txt next to the plugin. The buttons drive the same worker as MHD+ Suite's flap
 // page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out.
@@ -35,8 +35,8 @@ const unsigned kAnim = 0x45584841u;    // 'EXHA'
 const unsigned kRest = 0x45584852u;    // 'EXHR'
 const char kWorker[] = EXHAUST_FLAP_DIR "/exhaust-flap-worker-qnx";
 const char kGatewayFile[] = EXHAUST_FLAP_DIR "/gateway-ip.txt";
-// "frame_ms=40 pulse=1 pulse_ms=110 arrive=1 arrive_ms=80 auto_off=1"; auto_off: 0 leave the Auto button, 1 grey it out
-// in Auto, 2 hide it in Auto
+// "frame_ms=40 pulse=1 pulse_ms=110 arrive=2 arrive_ms=80 auto_off=1"; arrive: bit n set = picture n has arrival frames
+// (the generator writes this file); auto_off: 0 leave the Auto button, 1 grey it out in Auto, 2 hide it in Auto
 const char kAnimFile[] = EXHAUST_FLAP_DIR "/animation.txt";
 const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the worker's hold
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
@@ -52,7 +52,7 @@ const unsigned kPulseFirst = 56531u, kPulse = 8u;               // open, breathi
 const unsigned kCar = 56500u;                                   // the car, still
 const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // OPTION menu actions 31..34 (MAX_CARS, CAR_ACTION)
 const char kCarFile[] = EXHAUST_FLAP_DIR "/car.txt";            // "car=<n>", written when a car is picked
-const unsigned kArriveFirst = 56400u, kArrive = 12u;            // the arrival: far and faint ... nearly in place
+const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrival, above its own id: far and faint ...
 
 // A component property at run time (1 enabled, 2 selectable, 3 visible), resolved on first use. Returns false and does
 // nothing where the framework lacks either symbol.
@@ -101,8 +101,8 @@ class ExhaustFlap : public bmw::PluginApp {
     bool pulsing_;
     int pulseDir_;
     unsigned pulseAt_;
-    unsigned frameMs_, pulseMs_, arriveMs_, autoOff_;
-    bool pulseOn_, arriveOn_;
+    unsigned frameMs_, pulseMs_, arriveMs_, autoOff_, arriveMask_;
+    bool pulseOn_;
     unsigned car_;         // the picked car, 0 = the default
     bool arriving_;        // the car is still arriving; the accent waits for it
     unsigned arriveAt_;
@@ -122,7 +122,7 @@ class ExhaustFlap : public bmw::PluginApp {
         pulseMs_ = keyValue(line, "pulse_ms=", 110u, 30u, 1000u);
         pulseOn_ = keyValue(line, "pulse=", 1u, 0u, 1u) == 1u;
         arriveMs_ = keyValue(line, "arrive_ms=", 80u, 16u, 500u);
-        arriveOn_ = EXHAUST_FLAP_ARRIVAL && keyValue(line, "arrive=", 1u, 0u, 1u) == 1u;
+        arriveMask_ = EXHAUST_FLAP_ARRIVAL ? keyValue(line, "arrive=", 0u, 0u, (1u << kMaxCars) - 1u) : 0u;
         autoOff_ = keyValue(line, "auto_off=", 1u, 0u, 2u);
     }
 
@@ -175,8 +175,8 @@ class ExhaustFlap : public bmw::PluginApp {
     void postPoll() { postEvent(kPoll, generation_, 100u); }
     void accent(unsigned id) { updateModel(68u, bmw::ImageID(id + car_ * kCarStride)); }
     void stillCar() { updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride)); }
-    void arrivalFrame(unsigned n) { updateModel(67u, bmw::ImageID(kArriveFirst + n)); }
-    bool arrives() const { return arriveOn_ && car_ == 0u; }   // the arrival frames show the default car
+    void arrivalFrame(unsigned n) { updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride + kArriveFirst + n)); }
+    bool arrives() const { return (arriveMask_ >> car_) & 1u; }   // only pictures with frames (3D renders) arrive
     void loadCar() {
         FILE* f = fopen(kCarFile, "r");
         unsigned v = 0u;
@@ -338,7 +338,7 @@ public:
         : PluginApp(d, name, maj, min, version, cfg, res), child_(-1), pipe_(-1),
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
-          frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pulseOn_(true), arriveOn_(true),
+          frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), arriveMask_(0), pulseOn_(true),
           car_(0), arriving_(false), arriveAt_(0), resting_(true) {}
     virtual ~ExhaustFlap() { stopWorker(); }
     virtual bool onFinalize() { stopWorker(); return true; }
