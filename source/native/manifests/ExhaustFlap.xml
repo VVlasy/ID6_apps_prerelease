@@ -27,7 +27,7 @@
         <components>
           <image id="230" model="66">
             <properties>
-              <property id="20" value="130" />
+              <property id="20" value="40" />
               <property id="21" value="56" />
               <property id="9" value="460" />
               <property id="10" value="64" />
@@ -37,62 +37,62 @@
           </image>
           <label id="322" model="53">
             <properties>
-              <property id="20" value="130" />
+              <property id="20" value="40" />
               <property id="21" value="128" />
-              <property id="9" value="470" />
+              <property id="9" value="480" />
               <property id="10" value="36" />
             </properties>
           </label>
           <label id="323" model="54">
             <properties>
-              <property id="20" value="130" />
+              <property id="20" value="40" />
               <property id="21" value="164" />
-              <property id="9" value="470" />
+              <property id="9" value="480" />
               <property id="10" value="36" />
             </properties>
           </label>
           <button id="215" action="26" text="Open" model="52">
             <properties>
-              <property id="20" value="130" />
+              <property id="20" value="40" />
               <property id="21" value="236" />
-              <property id="9" value="440" />
+              <property id="9" value="460" />
               <property id="10" value="52" />
               <property id="22" value="true" />
             </properties>
           </button>
           <button id="216" action="25" text="Auto">
             <properties>
-              <property id="20" value="130" />
+              <property id="20" value="40" />
               <property id="21" value="296" />
-              <property id="9" value="440" />
+              <property id="9" value="460" />
               <property id="10" value="52" />
               <property id="22" value="true" />
             </properties>
           </button>
           <label id="321" model="51">
             <properties>
-              <property id="20" value="130" />
-              <property id="21" value="400" />
-              <property id="9" value="1000" />
+              <property id="20" value="40" />
+              <property id="21" value="404" />
+              <property id="9" value="1140" />
               <property id="10" value="40" />
             </properties>
           </label>
           <image id="231" model="67">
             <properties>
-              <property id="20" value="620" />
-              <property id="21" value="52" />
-              <property id="9" value="600" />
-              <property id="10" value="320" />
+              <property id="20" value="570" />
+              <property id="21" value="36" />
+              <property id="9" value="660" />
+              <property id="10" value="352" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>
           </image>
           <image id="232" model="68">
             <properties>
-              <property id="20" value="706" />
-              <property id="21" value="268" />
-              <property id="9" value="427" />
-              <property id="10" value="104" />
+              <property id="20" value="665" />
+              <property id="21" value="274" />
+              <property id="9" value="469" />
+              <property id="10" value="114" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>

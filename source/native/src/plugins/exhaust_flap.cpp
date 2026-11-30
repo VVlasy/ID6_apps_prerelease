@@ -81,7 +81,7 @@ class ExhaustFlap : public bmw::PluginApp {
                             current_ == kClosed ? "Exhaust flap held closed." :
                             current_ == kAuto ? "Engine control decides." : "Reading the flap state.";
         const char* line2 = current_ == kOpen ? "Full sound at every load." :
-                            current_ == kClosed ? "Quiet until 4000 rpm, then handed back." :
+                            current_ == kClosed ? "Handed back above 4000 rpm." :
                             current_ == kAuto ? "The flap follows load and drive mode." : "";
         updateModel(66u, bmw::ImageID(kTitle[current_ & 3u]));
         updateModel(53u, bmw::BasicString<char>(line1));

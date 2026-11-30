@@ -26,6 +26,16 @@ TILES = {56200: ("OPEN", False), 56201: ("OPEN", True), 56202: ("AUTO", False), 
          56204: ("CLOSED", False), 56205: ("CLOSED", True)}
 
 
+def png_bytes(image):
+    """RGBA PNG with at most 256 distinct colours: the same format upstream ships, about half the bytes."""
+    image = image.convert("RGBA")
+    if image.width * image.height > 1:
+        image = image.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).convert("RGBA")
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", optimize=True)
+    return buffer.getvalue()
+
+
 def tile(text, active, font):
     img = Image.new("RGBA", (W, H))
     draw = ImageDraw.Draw(img)
@@ -318,7 +328,8 @@ def build_idrive(args):
 # (40 ms each, the accent fade of the eDRIVE page) and eight pulse frames for a slow breathing glow while open.
 from PIL import ImageFilter
 
-RW, RH = 600, 320                     # the car image (layout units)
+BW, BH = 600, 320                     # the placeholder car is drawn in these units
+RW, RH = 660, 352                     # the car image on the page (layout units)
 FADE, PULSE = 10, 8
 OPEN_CORE, OPEN_EDGE, OPEN_BLOOM = (255, 214, 150), (236, 84, 24), (255, 96, 30)
 CLOSED_RIM, CLOSED_BLOOM, CLOSED_CORE = (110, 170, 255), (50, 110, 240), (16, 30, 70)
@@ -331,14 +342,14 @@ def bez(p0, p1, p2, p3, n=20):
 
 
 def mirror(points):
-    return [(RW - x, y) for x, y in reversed(points)]
+    return [(BW - x, y) for x, y in reversed(points)]
 
 
 def rear_car(paint, scale=4):
     """A rear view of a compact M coupe in the HMI's render style: dark scene, paint with a shoulder highlight, quad tips.
     A stand-in until the head unit's own render (or a press render) is supplied with --car."""
     S = scale
-    W, H = RW * S, RH * S
+    W, H = BW * S, BH * S
     sc = lambda pts: [(x * S, y * S) for x, y in pts]
     img = Image.new("RGBA", (W, H))
     shadow = Image.new("RGBA", (W, H))
@@ -381,11 +392,11 @@ def rear_car(paint, scale=4):
     d.line(sc(bez((150, 120), (220, 112), (380, 112), (450, 120))), fill=tuple(int(c * 0.55) for c in paint) + (255,), width=3 * S)
     for side in (1, -1):                                                     # L-shaped taillights
         lamp = [(40, 160), (60, 146), (156, 138), (166, 146), (164, 170), (66, 180), (44, 176)]
-        pts = lamp if side == 1 else [(RW - x, y) for x, y in lamp]
+        pts = lamp if side == 1 else [(BW - x, y) for x, y in lamp]
         d.polygon(sc(pts), fill=(52, 6, 8, 255))
         for off in (0, 7):
             l = [(62 + off, 154 + off * 0.3), (150 - off, 147 + off * 0.3), (150 - off, 168 - off * 0.2)]
-            l = l if side == 1 else [(RW - x, y) for x, y in l]
+            l = l if side == 1 else [(BW - x, y) for x, y in l]
             d.line(sc(l), fill=(255, 52, 46, 255), width=3 * S, joint="curve")
     d.rounded_rectangle(sc([(246, 170), (354, 212)]), radius=4 * S, fill=tuple(int(c * 0.7) for c in paint) + (255,))
     d.rounded_rectangle(sc([(254, 175), (346, 207)]), radius=2 * S, fill=(30, 30, 34, 255), outline=(86, 86, 92, 255), width=S)
@@ -475,9 +486,11 @@ def build_rear(args):
             raise SystemExit("--car needs --tips x,y,r;... (normalised to the supplied image)")
         car, tips = supplied_car(args.car, args.tips)
     else:
-        car, tips = rear_car(tuple(int(v) for v in args.paint.split(","))), REAR_TIPS
+        car = rear_car(tuple(int(v) for v in args.paint.split(",")))
+        tips = tuple((x * RW / BW, y * RH / BH, r * RW / BW) for x, y, r in REAR_TIPS)
     box = overlay_box(tips)
-    CX, CY = 620, 52                                                         # where the car sits on the page
+    CX, CY = 570, 36                                                         # where the car sits on the page
+    LX = 40                                                                  # left column, as on the HMI's own pages
 
     doc = ET.Element("pluginApps")
     app = ET.SubElement(doc, "pluginApp", applicationType="VehicleInformation", applicationWeight=str(WEIGHT), text=TITLE)
@@ -497,15 +510,15 @@ def build_rear(args):
     states = ET.SubElement(app, "hmiStates")
     page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
     group = ET.SubElement(page, "components")
-    position(ET.SubElement(group, "image", id="230", model="66"), 130, 56, 460, 64, artwork=True)
-    position(ET.SubElement(group, "label", id="322", model="53"), 130, 128, 470, 36)
-    position(ET.SubElement(group, "label", id="323", model="54"), 130, 164, 470, 36)
+    position(ET.SubElement(group, "image", id="230", model="66"), LX, 56, 460, 64, artwork=True)
+    position(ET.SubElement(group, "label", id="322", model="53"), LX, 128, 480, 36)
+    position(ET.SubElement(group, "label", id="323", model="54"), LX, 164, 480, 36)
     for index, (y, action, text) in enumerate(((236, 26, "Open"), (296, 25, "Auto"))):
         button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text=text)
         if index == 0: button.set("model", "52")
-        position(button, 130, y, 440, 52)
+        position(button, LX, y, 460, 52)
         ET.SubElement(button.find("properties"), "property", id="22", value="true")
-    position(ET.SubElement(group, "label", id="321", model="51"), 130, 400, 1000, 40)
+    position(ET.SubElement(group, "label", id="321", model="51"), LX, 404, 1140, 40)
     position(ET.SubElement(group, "image", id="231", model="67"), CX, CY, RW, RH, artwork=True)            # the car, still
     position(ET.SubElement(group, "image", id="232", model="68"), CX + box[0], CY + box[1],
              box[2] - box[0], box[3] - box[1], artwork=True)                                                 # the accent over it
@@ -530,9 +543,7 @@ def build_rear(args):
         images[56531 + i] = accent(tips, box, "open", 1.0, pulse=0.72 + 0.28 * math.cos(math.pi * i / (PULSE - 1)))
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
         for identifier, image in sorted(images.items()):
-            buffer = BytesIO()
-            image.save(buffer, format="PNG", optimize=True)
-            archive.writestr(f"{identifier}.png", buffer.getvalue())
+            archive.writestr(f"{identifier}.png", png_bytes(image))
     print("wrote", args.manifests / f"{NAME}.xml", args.images, "(%d images, accent strip %s)" % (len(images), box))
 
 def main():
@@ -650,9 +661,7 @@ def main():
                 images[56320 + i] = glyph(max(0.0, 1.0 - p / 0.45), max(0.0, (p - 0.5) / 0.5), 1.0, "", white, "", word_font, small)
         images[56014] = Image.new("RGBA", (1, 1))
         for identifier, image in sorted(images.items()):
-            buffer = BytesIO()
-            image.save(buffer, format="PNG", optimize=True)
-            archive.writestr(f"{identifier}.png", buffer.getvalue())
+            archive.writestr(f"{identifier}.png", png_bytes(image))
     print("wrote", args.manifests / f"{NAME}.manifest", args.manifests / f"{NAME}.xml", args.images)
 
 
