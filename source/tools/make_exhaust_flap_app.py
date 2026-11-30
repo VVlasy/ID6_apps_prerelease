@@ -35,7 +35,7 @@ def png_bytes(image, full=False, on_black=False):
     package had used, and lost every image."""
     if on_black:
         flat = Image.new("RGB", image.size, (0, 0, 0)); flat.paste(image.convert("RGBA"), (0, 0), image.convert("RGBA"))
-        flat = flat.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG).convert("RGBA")
+        flat = flat.quantize(colors=FRAME_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG).convert("RGBA")
         buffer = BytesIO(); flat.save(buffer, format="PNG", optimize=True)
         return buffer.getvalue()
     image = image.convert("RGBA")
@@ -343,6 +343,7 @@ RW, RH = 660, 352                     # the car image on the page (layout units)
 MARGIN = 90                           # room left of the car where an arriving car fades out before the text column; the
                                       # picture area is MARGIN + RW wide and the still car never reaches into it
 FADE, PULSE = 10, 8
+FRAME_COLORS = 256                    # colours of an arrival frame (--frame-colors); fewer make the archive smaller
 ARRIVE = 12                           # arrival frames per car, 58340 + 100 * n .. (kArrive in exhaust_flap.cpp)
 BUTTON_INSET = 20                     # the focus box starts this far left of the text column
 MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the first (kMaxCars, kCarAction in exhaust_flap.cpp)
@@ -780,13 +781,16 @@ def main():
                         "frames (rendered with the picture's camera, same size as the picture), or - for none")
     parser.add_argument("--car-reverse", action="append", default=None, help="for each --car: its 12 reverse-in frames, or -")
     parser.add_argument("--car-swing", action="append", default=None, help="for each --car: its 12 swing-in frames, or -")
+    parser.add_argument("--frame-colors", type=int, default=256, help="colours per arrival frame, 2..256 (64 keeps the "
+                        "archive under 4 MiB with two arrivals: v0726/v0727, at 4.03 MiB, showed no images)")
     parser.add_argument("--fade", action="store_true", help="also give every picture fade-in frames (12 full-size images "
                         "each; off by default to keep the image cache small)")
     parser.add_argument("--static", action="store_true", help="no arrivals at all and no Arrival list (Exhaust Flap Classic)")
     parser.add_argument("--settings", default=None, help="write the page's default settings (animation.txt) here")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
     args = parser.parse_args()
-    global NAME, TITLE, CONNECTOR, WEIGHT
+    global NAME, TITLE, CONNECTOR, WEIGHT, FRAME_COLORS
+    FRAME_COLORS = max(2, min(256, args.frame_colors))
     NAME = args.name or NAME
     TITLE = args.title or TITLE
     CONNECTOR = args.connector or CONNECTOR
