@@ -333,10 +333,13 @@ BW, BH = 600, 320                     # the placeholder car is drawn in these un
 RW, RH = 660, 352                     # the car image on the page (layout units)
 FADE, PULSE = 10, 8
 ARRIVE = 12                           # arrival frames, 56400..56411 (kArrive in exhaust_flap.cpp)
+BUTTON_INSET = 20                     # the focus box starts this far left of the text column
+MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the first (kMaxCars, kCarAction in exhaust_flap.cpp)
 TITLE_SIZE, TITLE_FONT = (520, 84), 62
 TITLE_OPEN, TITLE_CLOSED, TITLE_AUTO = (240, 100, 44), TITLE_BLUE, (150, 153, 160)
 OPEN_CORE, OPEN_EDGE, OPEN_BLOOM = (255, 214, 150), (236, 84, 24), (255, 96, 30)
 CLOSED_RIM, CLOSED_BLOOM, CLOSED_CORE = (110, 170, 255), (50, 110, 240), (16, 30, 70)
+CLOSE_HOT, CLOSE_WARM = (255, 150, 60), (200, 60, 16)   # a close-up's open pipe: the opening, the walls toward the rim
 REAR_TIPS = ((138, 268, 16), (176, 268, 16), (424, 268, 16), (462, 268, 16))   # placeholder car: x, y, outer radius
 
 
@@ -431,7 +434,10 @@ def supplied_car(path, tips_text):
     for part in tips_text.split(";"):
         v = [float(t) for t in part.split(",")]
         rx = v[2]; ry = v[3] if len(v) > 3 else v[2] * 0.9
-        tips.append((ox + v[0] * w, oy + v[1] * h, rx * w, ry * w))
+        tip = (ox + v[0] * w, oy + v[1] * h, rx * w, ry * w)
+        if len(v) == 8:                      # a close-up: the pipe opening inside the rim, same units
+            tip += (ox + v[4] * w, oy + v[5] * h, v[6] * w, v[7] * w)
+        tips.append(tip)
     return canvas, tuple(tips)
 
 
@@ -450,6 +456,8 @@ def accent(tips, box, kind, a, pulse=1.0, scale=4):
     out = Image.new("RGBA", (W, H))
     if a <= 0:
         return out.resize((x1 - x0, y1 - y0))
+    if len(tips[0]) == 8:
+        return close_accent(tips, box, kind, a, pulse, scale)
     bloom = Image.new("RGBA", (W, H)); bd = ImageDraw.Draw(bloom)
     core = Image.new("RGBA", (W, H)); cd = ImageDraw.Draw(core)
     for tx, ty, rx, ry in tips:
@@ -471,9 +479,48 @@ def accent(tips, box, kind, a, pulse=1.0, scale=4):
             bd.ellipse((cx - X * 1.7, cy - Y * 1.45, cx + X * 1.7, cy + Y * 1.5), fill=(*CLOSED_BLOOM, int(95 * g)))
             cd.ellipse((cx - ix, cy - iy, cx + ix, cy + iy), fill=(*CLOSED_CORE, int(220 * g)))
             cd.ellipse((cx - ix, cy - iy, cx + ix, cy + iy), outline=(*CLOSED_RIM, int(255 * g)), width=max(2, int(0.13 * X)))
-    blur = max(4, int(0.55 * max(max(rx, ry) for _, _, rx, ry in tips) * S))
+    blur = max(4, int(0.55 * max(max(t[2], t[3]) for t in tips) * S))
     out.alpha_composite(bloom.filter(ImageFilter.GaussianBlur(blur)))
     out.alpha_composite(core)
+    return out.resize((x1 - x0, y1 - y0), Image.LANCZOS)
+
+
+def close_accent(tips, box, kind, a, pulse, scale):
+    """The accent on a close-up of the tailpipes. Open: the pipe opening deep inside glows hot and lights the inner walls
+    warm, out to the rim. Closed: blue light runs along the chrome rim and the inside goes dark."""
+    S = scale
+    x0, y0, x1, y1 = box
+    W, H = int((x1 - x0) * S), int((y1 - y0) * S)
+    out = Image.new("RGBA", (W, H))
+    if a <= 0:
+        return out.resize((x1 - x0, y1 - y0))
+    glow = Image.new("RGBA", (W, H)); gd = ImageDraw.Draw(glow)
+    line = Image.new("RGBA", (W, H)); ld = ImageDraw.Draw(line)
+    for tx, ty, rx, ry, px, py, prx, pry in tips:
+        cx, cy, X, Y = (tx - x0) * S, (ty - y0) * S, rx * S, ry * S
+        qx, qy, QX, QY = (px - x0) * S, (py - y0) * S, prx * S, pry * S
+        if kind == "open":
+            g = a * pulse
+            steps = 64
+            for i in range(steps, 0, -1):                # from the rim in to the opening: faint warm, then hot
+                t = i / steps
+                col = tuple(int(CLOSE_HOT[c] * (1 - t) + CLOSE_WARM[c] * t) for c in range(3))
+                ex, ey = qx + (cx - qx) * t, qy + (cy - qy) * t
+                ax, ay = QX * 0.85 + (X * 0.97 - QX * 0.85) * t, QY * 0.85 + (Y * 0.97 - QY * 0.85) * t
+                gd.ellipse((ex - ax, ey - ay, ex + ax, ey + ay), fill=(*col, int(215 * (1 - t) ** 1.3 * g)))
+            ld.ellipse((cx - X, cy - Y, cx + X, cy + Y), outline=(*OPEN_BLOOM, int(110 * g)), width=max(2, int(0.04 * X)))
+        else:                                            # closed: the pipe goes dark and cold inside, no drawn rings
+            g = a
+            steps = 48
+            for i in range(steps, 0, -1):
+                t = i / steps
+                ex, ey = qx + (cx - qx) * t, qy + (cy - qy) * t
+                ax, ay = QX + (X * 0.92 - QX) * t, QY + (Y * 0.92 - QY) * t
+                gd.ellipse((ex - ax, ey - ay, ex + ax, ey + ay), fill=(*CLOSED_CORE, int((60 + 120 * (1 - t)) * g)))
+    soft = max(2, int(0.06 * max(t[2] for t in tips) * S))
+    out.alpha_composite(glow.filter(ImageFilter.GaussianBlur(soft * 3)))
+    out.alpha_composite(line.filter(ImageFilter.GaussianBlur(soft * 3)))   # the light around the rim
+    out.alpha_composite(line.filter(ImageFilter.GaussianBlur(max(1, soft // 2))))
     return out.resize((x1 - x0, y1 - y0), Image.LANCZOS)
 
 
@@ -505,14 +552,21 @@ def build_rear(args):
     ET.indent(manifest, space="  ")
     ET.ElementTree(manifest).write(args.manifests / f"{NAME}.manifest", encoding="utf-8", xml_declaration=True)
 
-    if args.car:
-        if not args.tips:
-            raise SystemExit("--car needs --tips x,y,r;... (normalised to the supplied image)")
-        car, tips = supplied_car(args.car, args.tips)
-    else:
-        car = rear_car(tuple(int(v) for v in args.paint.split(",")))
-        tips = tuple((x * RW / BW, y * RH / BH, r * RW / BW, r * 0.9 * RW / BW) for x, y, r in REAR_TIPS)
-    box = overlay_box(tips)
+    # The cars: the first is the default, the others are picked from the page's OPTION menu (at most four; image ids
+    # 56500 + 100 * n). "drawn" is the generator's own placeholder coupe.
+    paths, tip_texts = args.car or [Path("drawn")], args.tips or ["-"]
+    names = args.car_name or []
+    if len(tip_texts) != len(paths) or len(paths) > MAX_CARS:
+        raise SystemExit("give each --car its own --tips (x,y,r;... normalised to that image), at most %d cars" % MAX_CARS)
+    cars = []
+    for index, (path, tips_text) in enumerate(zip(paths, tip_texts)):
+        if str(path) == "drawn":
+            car = rear_car(tuple(int(v) for v in args.paint.split(",")))
+            tips = tuple((x * RW / BW, y * RH / BH, r * RW / BW, r * 0.9 * RW / BW) for x, y, r in REAR_TIPS)
+        else:
+            car, tips = supplied_car(path, tips_text)
+        cars.append((names[index] if index < len(names) else path.stem, car, tips, str(path) != "drawn"))
+    box = (0, 0, RW, RH)
     CX, CY = 570, 36                                                         # where the car sits on the page
     LX = 40                                                                  # left column, as on the HMI's own pages
 
@@ -524,7 +578,8 @@ def build_rear(args):
     ET.SubElement(entry_props, "property", id="23", value="2")
     actions = ET.SubElement(app, "actions")
     ET.SubElement(actions, "hmiAction", id="10", target="100")
-    for action in (25, 26):
+    choices = cars if len(cars) > 1 else []                  # one car: no OPTION menu
+    for action in (25, 26) + tuple(CAR_ACTION + i for i in range(len(choices))):
         ET.SubElement(actions, "raAction", id=str(action))
     models = ET.SubElement(app, "models")
     for model in (51, 52, 53, 54):
@@ -533,14 +588,20 @@ def build_rear(args):
         ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
     states = ET.SubElement(app, "hmiStates")
     page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
+    if choices:
+        options = ET.SubElement(page, "optionComponents")
+        for i, (name, _, _, _) in enumerate(choices):
+            ET.SubElement(options, "button", id=str(40 + i), action=str(CAR_ACTION + i), text="Car: " + name)
     group = ET.SubElement(page, "components")
     position(ET.SubElement(group, "image", id="230", model="66"), LX, 40, *TITLE_SIZE, artwork=True)
     position(ET.SubElement(group, "label", id="322", model="53"), LX, 134, 520, 36)
     position(ET.SubElement(group, "label", id="323", model="54"), LX, 170, 520, 36)
     for index, (y, action, text) in enumerate(((236, 26, "Open"), (296, 25, "Auto"))):
-        button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text=text)
+        # The HMI draws a button's text flush with its focus box: the box starts BUTTON_INSET left of the text column and
+        # the caption carries two leading spaces (the plugin writes the toggle's caption the same way).
+        button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text="  " + text)
         if index == 0: button.set("model", "52")
-        position(button, LX, y, 460, 52)
+        position(button, LX - BUTTON_INSET, y, 460 + BUTTON_INSET, 52)
         ET.SubElement(button.find("properties"), "property", id="22", value="true")
     position(ET.SubElement(group, "label", id="321", model="51"), LX, 404, 1140, 40)
     position(ET.SubElement(group, "image", id="231", model="67"), CX, CY, RW, RH, artwork=True)            # the car, still
@@ -553,25 +614,32 @@ def build_rear(args):
         title_font = ImageFont.truetype(args.font.replace("-Bold", ""), TITLE_FONT)
     except OSError:
         title_font = ImageFont.load_default(size=TITLE_FONT)
-    images = {56014: Image.new("RGBA", (1, 1)), 56500: car}
+    images = {56014: Image.new("RGBA", (1, 1))}
     for identifier, text, rgb in ((56340, "Open", TITLE_OPEN), (56341, "Closed", TITLE_CLOSED), (56342, "Auto", TITLE_AUTO),
                                   (56343, "", TITLE_AUTO)):
         images[identifier] = title_image(text, rgb, title_font, TITLE_SIZE)
-    for i in range(0 if args.no_arrival else ARRIVE):        # 56400..56411: the car arrives; 56500 itself is the last step
-        images[56400 + i] = arrival_frame(car, i / ARRIVE)
-    images[56510] = accent(tips, box, "open", 0.0)
-    for i in range(FADE):                                    # 56511..56520 open fades in, 56521..56530 closed fades in
-        t = (i + 1) / FADE
-        e = t * t * (3 - 2 * t)
-        images[56511 + i] = accent(tips, box, "open", e)
-        images[56521 + i] = accent(tips, box, "closed", e)
+    for i in range(0 if args.no_arrival else ARRIVE):        # 56400..56411: the first car arrives; 56500 is the last step
+        images[56400 + i] = arrival_frame(cars[0][1], i / ARRIVE)
     import math
-    for i in range(PULSE):                                   # 56531..56538: the open glow breathing, played back and forth
-        images[56531 + i] = accent(tips, box, "open", 1.0, pulse=0.72 + 0.28 * math.cos(math.pi * i / (PULSE - 1)))
+    photos = set()
+    for n, (_, car, tips, photo) in enumerate(cars):         # car n: its image and accents 100 * n above car 0's
+        o = 100 * n
+        images[56500 + o] = car
+        if photo:
+            photos.add(56500 + o)
+        images[56510 + o] = accent(tips, box, "open", 0.0)
+        for i in range(FADE):                                # +11..+20 open fades in, +21..+30 closed fades in
+            t = (i + 1) / FADE
+            e = t * t * (3 - 2 * t)
+            images[56511 + o + i] = accent(tips, box, "open", e)
+            images[56521 + o + i] = accent(tips, box, "closed", e)
+        for i in range(PULSE):                               # +31..+38: the open glow breathing, played back and forth
+            images[56531 + o + i] = accent(tips, box, "open", 1.0, pulse=0.72 + 0.28 * math.cos(math.pi * i / (PULSE - 1)))
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
         for identifier, image in sorted(images.items()):
-            archive.writestr(f"{identifier}.png", png_bytes(image, full=(identifier == 56500 and bool(args.car))))
-    print("wrote", args.manifests / f"{NAME}.xml", args.images, "(%d images, accent strip %s)" % (len(images), box))
+            archive.writestr(f"{identifier}.png", png_bytes(image, full=identifier in photos))
+    print("wrote", args.manifests / f"{NAME}.xml", args.images,
+          "(%d images; cars: %s)" % (len(images), ", ".join(c[0] for c in cars)))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -584,9 +652,11 @@ def main():
     parser.add_argument("--connector", type=int, default=None, help="Etch connector id, unique on the unit (default 121)")
     parser.add_argument("--weight", type=int, default=None, help="applicationWeight (default 212)")
     parser.add_argument("--paint", default="104,108,116", help="rear layout placeholder paint, r,g,b")
-    parser.add_argument("--tips", default=None, help="with --car: tailpipe centres and radii in the supplied image, "
+    parser.add_argument("--car-name", action="append", default=None, help="name of each --car in the OPTION menu")
+    parser.add_argument("--tips", action="append", default=None, help="for each --car: tailpipe centres and radii in that image, "
                         "normalised 0..1 as x,y,r;x,y,r;... (r relative to the image width)")
-    parser.add_argument("--car", type=Path, default=None, help="RGBA PNG of the car render (ideally the head unit's own); a drawn placeholder otherwise")
+    parser.add_argument("--car", type=Path, action="append", default=None, help="RGBA PNG of a car; repeat for more (the first is "
+                        "the default, the others are picked from the OPTION menu; 'drawn' is a drawn placeholder). Rear layout")
     parser.add_argument("--no-arrival", action="store_true", help="rear layout: no arrival frames (a plugin built with "
                         "EXHAUST_FLAP_ARRIVAL=0, such as Exhaust Flap Classic)")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")

@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <pluginApps>
-  <pluginApp applicationType="VehicleInformation" applicationWeight="201" text="Exhaust Flap Classic">
+  <pluginApp applicationType="VehicleInformation" applicationWeight="201" text="Exhaust Flap">
     <entryButton id="1" action="10">
       <properties>
         <property id="22" value="true" />
@@ -11,6 +11,8 @@
       <hmiAction id="10" target="100" />
       <raAction id="25" />
       <raAction id="26" />
+      <raAction id="31" />
+      <raAction id="32" />
     </actions>
     <models>
       <raDataModel id="51" modelType="Richtext" />
@@ -23,7 +25,11 @@
       <imageIdModel id="68" imageId="56510" />
     </models>
     <hmiStates>
-      <hmiState id="100" text="Exhaust Flap Classic">
+      <hmiState id="100" text="Exhaust Flap">
+        <optionComponents>
+          <button id="40" action="31" text="Car: Tailpipes" />
+          <button id="41" action="32" text="Car: M2 Competition" />
+        </optionComponents>
         <components>
           <image id="230" model="66">
             <properties>
@@ -51,20 +57,20 @@
               <property id="10" value="36" />
             </properties>
           </label>
-          <button id="215" action="26" text="Open" model="52">
+          <button id="215" action="26" text="  Open" model="52">
             <properties>
-              <property id="20" value="40" />
+              <property id="20" value="20" />
               <property id="21" value="236" />
-              <property id="9" value="460" />
+              <property id="9" value="480" />
               <property id="10" value="52" />
               <property id="22" value="true" />
             </properties>
           </button>
-          <button id="216" action="25" text="Auto">
+          <button id="216" action="25" text="  Auto">
             <properties>
-              <property id="20" value="40" />
+              <property id="20" value="20" />
               <property id="21" value="296" />
-              <property id="9" value="460" />
+              <property id="9" value="480" />
               <property id="10" value="52" />
               <property id="22" value="true" />
             </properties>
@@ -90,9 +96,9 @@
           <image id="232" model="68">
             <properties>
               <property id="20" value="570" />
-              <property id="21" value="281" />
-              <property id="9" value="180" />
-              <property id="10" value="82" />
+              <property id="21" value="36" />
+              <property id="9" value="660" />
+              <property id="10" value="352" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>

@@ -5,6 +5,8 @@
 // held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. A change fades the old accent out
 // first. Pace and switches from animation.txt next to the plugin. The buttons drive the same worker as MHD+ Suite's flap
 // page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out.
+// Where the page has several cars (the generator's --car, repeated), the OPTION menu picks one; the choice is kept in
+// car.txt next to the plugin. Car n's picture and accents sit 100 * n image ids above car 0's.
 // Framework use is limited to calls the other iDriveDeck plugins already make; setProperty and Parcel(bool), which only
 // the entrynav BoostDeck uses, are looked up at run time, so a framework without them still loads the plugin.
 // The same source builds Exhaust Flap Classic: -DEXHAUST_FLAP_APP='"ExhaustFlapClassic"' -DEXHAUST_FLAP_ARRIVAL=0, the
@@ -48,6 +50,8 @@ const unsigned kNone = 56510u;                                  // the accent st
 const unsigned kFadeFirst[3] = {0u, 56511u, 56521u}, kFade = 10u;   // open, closed: faint ... full
 const unsigned kPulseFirst = 56531u, kPulse = 8u;               // open, breathing: full ... faint
 const unsigned kCar = 56500u;                                   // the car, still
+const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // OPTION menu actions 31..34 (MAX_CARS, CAR_ACTION)
+const char kCarFile[] = EXHAUST_FLAP_DIR "/car.txt";            // "car=<n>", written when a car is picked
 const unsigned kArriveFirst = 56400u, kArrive = 12u;            // the arrival: far and faint ... nearly in place
 
 // A component property at run time (1 enabled, 2 selectable, 3 visible), resolved on first use. Returns false and does
@@ -68,6 +72,8 @@ bool setBoolProperty(bmw::PluginApp* app, unsigned component, unsigned property,
         }
         found = c && s ? 1 : -1;
         if (found > 0) { memcpy(&construct, &c, sizeof c); memcpy(&set, &s, sizeof s); }
+        FILE* note = fopen("/dev/shmem/idd-" EXHAUST_FLAP_APP "-ui", "w");   // for the tool's Status
+        if (note) { fprintf(note, "setProperty=%s\n", found > 0 ? "found" : "missing"); fclose(note); }
     }
     if (found < 0) return false;
     union { unsigned raw[5]; double align; } storage;   // sizeof(bmw::Parcel) == 20
@@ -97,6 +103,7 @@ class ExhaustFlap : public bmw::PluginApp {
     unsigned pulseAt_;
     unsigned frameMs_, pulseMs_, arriveMs_, autoOff_;
     bool pulseOn_, arriveOn_;
+    unsigned car_;         // the picked car, 0 = the default
     bool arriving_;        // the car is still arriving; the accent waits for it
     unsigned arriveAt_;
     bool resting_;         // the page was left: the car stands at the arrival's first frame
@@ -139,13 +146,15 @@ class ExhaustFlap : public bmw::PluginApp {
         updateModel(66u, bmw::ImageID(kTitle[current_ & 3u]));
         updateModel(53u, bmw::BasicString<char>(line1));
         updateModel(54u, bmw::BasicString<char>(line2));
-        updateModel(52u, bmw::BasicString<char>(current_ == kOpen ? "Close" : "Open"));
+        // Two leading spaces: the HMI draws a button's text flush with its focus box, so the box starts 20 units left of
+        // the text column (the generator's BUTTON_INSET) and the text keeps clear of its edge.
+        updateModel(52u, bmw::BasicString<char>(current_ == kOpen ? "  Close" : "  Open"));
         autoButton();
     }
-    // In Auto the Auto button has nothing to do: greyed out (auto_off=1) or hidden (auto_off=2). Only while the page is
-    // shown, so a framework that misbehaves on it can be switched off in animation.txt before the page is opened again.
+    // In Auto the Auto button has nothing to do: greyed out (auto_off=1) or hidden (auto_off=2). Set on every state
+    // change and before the page is first shown, as BoostDeck sets its gauges' visibility in onInit.
     void autoButton() {
-        if (!focused_ || !autoOff_) return;
+        if (!autoOff_) return;
         const bool inAuto = current_ == kAuto;
         if (autoOff_ == 1u) {
             setBoolProperty(this, kAutoButton, 1u, !inAuto);
@@ -164,15 +173,34 @@ class ExhaustFlap : public bmw::PluginApp {
         post(bmw::Message(0x40000003u, data), delay);
     }
     void postPoll() { postEvent(kPoll, generation_, 100u); }
-    void accent(unsigned id) { updateModel(68u, bmw::ImageID(id)); }
-    void car(unsigned id) { updateModel(67u, bmw::ImageID(id)); }
+    void accent(unsigned id) { updateModel(68u, bmw::ImageID(id + car_ * kCarStride)); }
+    void stillCar() { updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride)); }
+    void arrivalFrame(unsigned n) { updateModel(67u, bmw::ImageID(kArriveFirst + n)); }
+    bool arrives() const { return arriveOn_ && car_ == 0u; }   // the arrival frames show the default car
+    void loadCar() {
+        FILE* f = fopen(kCarFile, "r");
+        unsigned v = 0u;
+        if (f) { if (fscanf(f, "car=%u", &v) != 1 || v >= kMaxCars) v = 0u; fclose(f); }
+        car_ = v;
+    }
+    void pickCar(unsigned n) {
+        if (n >= kMaxCars || n == car_) return;
+        car_ = n;
+        FILE* f = fopen(kCarFile, "w");
+        if (f) { fprintf(f, "car=%u\n", n); fclose(f); }
+        arriving_ = false;
+        stillCar();
+        transition(current_);   // the new car with the state's accent at once, the open glow breathing on
+    }
+    template <unsigned N> bool onCar(const bmw::Parcel&) { pickCar(N); return true; }
     void rest() {   // the page is gone: the car back to the start of its arrival, no accent
         ++anim_;   // ends a fade still running
         nRuns_ = run_ = frame_ = 0;
         pulsing_ = false;
         resting_ = true;
         arriving_ = false;
-        car(arriveOn_ ? kArriveFirst : kCar);
+        if (arrives()) arrivalFrame(0u);
+        else stillCar();
         accent(kNone);
     }
     void arrive() {
@@ -202,12 +230,12 @@ class ExhaustFlap : public bmw::PluginApp {
     void tick() {
         if (arriving_) {
             if (arriveAt_ < kArrive) {
-                car(kArriveFirst + arriveAt_++);
+                arrivalFrame(arriveAt_++);
                 postEvent(kAnim, anim_, arriveMs_);
                 return;
             }
             arriving_ = false;
-            car(kCar);
+            stillCar();
             transition(kAuto);
             return;
         }
@@ -292,8 +320,8 @@ class ExhaustFlap : public bmw::PluginApp {
         describe();
         if (resting_) {
             resting_ = false;
-            if (arriveOn_) arrive();
-            else { accent(kNone); car(kCar); transition(kAuto); }   // the plain car, then the state's accent fades in
+            if (arrives()) arrive();
+            else { accent(kNone); stillCar(); transition(kAuto); }   // the plain car, then the state's accent fades in
         } else if (arriving_) {
             ++anim_;   // back within kRestMs: carry on where it stopped, on a fresh chain
             tick();
@@ -311,7 +339,7 @@ public:
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
           frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pulseOn_(true), arriveOn_(true),
-          arriving_(false), arriveAt_(0), resting_(true) {}
+          car_(0), arriving_(false), arriveAt_(0), resting_(true) {}
     virtual ~ExhaustFlap() { stopWorker(); }
     virtual bool onFinalize() { stopWorker(); return true; }
     virtual bool onInit() {
@@ -323,12 +351,21 @@ public:
         addHandler(25u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onToggle>;
         addHandler(26u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onCar<0u> >;
+        addHandler(kCarAction, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onCar<1u> >;
+        addHandler(kCarAction + 1u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onCar<2u> >;
+        addHandler(kCarAction + 2u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onCar<3u> >;
+        addHandler(kCarAction + 3u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onFocus>;
         addHandler(kPage, 1u, action);   // HMI event 1: focus of the page, payload bool
         current_ = holdMode();
+        readAnimation();
         describe();
         status("");
-        readAnimation();
+        loadCar();
         rest();
         if (child_ > 0) postPoll();
         return true;

@@ -5,8 +5,13 @@
  * and ends with "E\n". Each file is written to <path>.new, its SHA-256 compared with the header's, then chmod'ed
  * and renamed over <path> (a file the HMI has open, such as a running plugin library, can be replaced this way but
  * not rewritten). One line per file on stdout: "OK <path>" or "BAD <path> <reason>". Exit 0 when every file is OK.
- * An optional argument names a file to read instead of stdin (for tests). */
+ * An optional argument names a file to read instead of stdin (for tests).
+ *
+ * idd-put --send <path>...: the other direction. Every regular file under each path (a folder is walked, links to
+ * folders are not followed) goes to stdout as the same record, "F <octal mode> <size> <sha256 hex> <path>\n<bytes>";
+ * a file that cannot be read gives "X <path> <reason>\n"; the stream ends with "E <files> <unreadable>\n". */
 #define _POSIX_C_SOURCE 200809L
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -65,6 +70,56 @@ static void sha_hex(sha256 *s, char out[65]) {
     out[64] = 0;
 }
 
+/* ---- sending ---------------------------------------------------------------------------------------------------- */
+/* Hash pass first (the header carries the checksum), then the bytes. A read that fails in the second pass is padded to
+   the announced length, so the stream stays in step and the checksum shows the damage on the other side. */
+static int send_file(const char *path, mode_t mode) {
+    unsigned char buf[16384];
+    unsigned long long total = 0, left;
+    char hex[65];
+    size_t n;
+    sha256 s;
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("X %s %s\n", path, strerror(errno)); return 1; }
+    sha_init(&s);
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) { sha_add(&s, buf, n); total += n; }
+    if (ferror(f)) { fclose(f); printf("X %s read error\n", path); return 1; }
+    sha_hex(&s, hex);
+    rewind(f);
+    printf("F %o %llu %s %s\n", (unsigned)(mode & 07777), total, hex, path);
+    for (left = total; left; left -= n) {
+        size_t want = left < sizeof buf ? (size_t)left : sizeof buf;
+        n = fread(buf, 1, want, f);
+        if (n == 0) { memset(buf, 0, want); n = want; }
+        fwrite(buf, 1, n, stdout);
+    }
+    fclose(f);
+    return 0;
+}
+
+static void walk(const char *path, int *files, int *bad) {
+    struct stat st;
+    if (lstat(path, &st) != 0) { printf("X %s %s\n", path, strerror(errno)); ++*bad; return; }
+    if (S_ISLNK(st.st_mode) && (stat(path, &st) != 0 || S_ISDIR(st.st_mode))) return;   /* send linked files only */
+    if (S_ISDIR(st.st_mode)) {
+        char child[1024];
+        struct dirent *e;
+        DIR *d = opendir(path);
+        if (!d) { printf("X %s %s\n", path, strerror(errno)); ++*bad; return; }
+        while ((e = readdir(d)) != 0) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            if ((size_t)snprintf(child, sizeof child, "%s/%s", path, e->d_name) >= sizeof child) {
+                printf("X %s/%s path too long\n", path, e->d_name); ++*bad; continue;
+            }
+            walk(child, files, bad);
+        }
+        closedir(d);
+    } else if (S_ISREG(st.st_mode)) {
+        ++*files;
+        *bad += send_file(path, st.st_mode);
+    }
+}
+
 /* ---- the stream ----------------------------------------------------------------------------------------------- */
 static int read_line(char *line, size_t cap) {
     size_t n = 0;
@@ -82,6 +137,13 @@ int main(int argc, char **argv) {
     unsigned mode;
     unsigned long long size, left;
     int bad = 0, files = 0;
+    if (argc > 1 && !strcmp(argv[1], "--send")) {
+        int i;
+        for (i = 2; i < argc; ++i) walk(argv[i], &files, &bad);
+        printf("E %d %d\n", files, bad);
+        fflush(stdout);
+        return bad ? 1 : 0;
+    }
     if (argc > 1 && !freopen(argv[1], "rb", stdin)) { printf("BAD - cannot read %s\n", argv[1]); return 2; }   /* tests */
     while (read_line(line, sizeof line)) {
         if (!strcmp(line, "E")) { printf("END %d files, %d bad\n", files, bad); fflush(stdout); return bad ? 1 : 0; }
