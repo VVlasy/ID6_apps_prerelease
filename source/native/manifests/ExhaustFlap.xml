@@ -14,6 +14,7 @@
       <raAction id="31" />
       <raAction id="32" />
       <raAction id="33" />
+      <raAction id="34" />
     </actions>
     <models>
       <raDataModel id="51" modelType="Richtext" />
@@ -29,8 +30,9 @@
       <hmiState id="100" text="Exhaust Flap 2">
         <optionComponents>
           <button id="40" action="31" text="Car: Tailpipes" />
-          <button id="41" action="32" text="Car: 3D model (F22)" />
-          <button id="42" action="33" text="Car: M2 Competition" />
+          <button id="41" action="32" text="Car: M2 Competition 3D" />
+          <button id="42" action="33" text="Car: M2 Competition photo" />
+          <button id="43" action="34" text="Car: BMW factory model (F22)" />
         </optionComponents>
         <components>
           <image id="230" model="66">
