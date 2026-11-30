@@ -84,28 +84,34 @@ static void result_done(void) {
 
 /* 1 confirmed, 0 refused (*negative set), -1 no reply. *form: 0 unknown, 1 MG1 two-byte, 2 S55 four-byte;
  * a confirmed send records the form that worked so a hold does not collect an NRC 13 every cycle. */
+/* The last positive reply to a flap request, for --raw. */
+static unsigned char g_reply[64];
+static int g_reply_n;
+
 static int send_flap(struct diag_link *link, unsigned mode, int *form, unsigned *negative) {
-    unsigned char reply[64];
+    unsigned char *reply = g_reply;
     int n;
+    g_reply_n = 0;
     *negative = 0;
     if (mode == 0) {
-        n = diag_link_request(link, 0x12, requests[0], 4u, prefix, sizeof prefix, reply, sizeof reply, 1600, negative);
+        n = diag_link_request(link, 0x12, requests[0], 4u, prefix, sizeof prefix, reply, sizeof g_reply, 1600, negative);
+        if (n >= 3) g_reply_n = n;
         return n >= 3 ? 1 : n == -2 ? 0 : -1;
     }
     if (*form != 2) {
-        n = diag_link_request(link, 0x12, requests[mode], 6u, prefix, sizeof prefix, reply, sizeof reply, 1600, negative);
-        if (n >= 3) { *form = 1; return 1; }
+        n = diag_link_request(link, 0x12, requests[mode], 6u, prefix, sizeof prefix, reply, sizeof g_reply, 1600, negative);
+        if (n >= 3) { g_reply_n = n; *form = 1; return 1; }
         if (n == -2 && *negative == 0x13) {   /* only a length refusal means "try the S55 form" */
-            n = diag_link_request(link, 0x12, s55[mode - 1], 8u, prefix, sizeof prefix, reply, sizeof reply, 1600, negative);
-            if (n >= 3) { *form = 2; return 1; }
+            n = diag_link_request(link, 0x12, s55[mode - 1], 8u, prefix, sizeof prefix, reply, sizeof g_reply, 1600, negative);
+            if (n >= 3) { g_reply_n = n; *form = 2; return 1; }
         }
         return n == -2 ? 0 : -1;
     }
-    n = diag_link_request(link, 0x12, s55[mode - 1], 8u, prefix, sizeof prefix, reply, sizeof reply, 1600, negative);
-    if (n >= 3) return 1;
+    n = diag_link_request(link, 0x12, s55[mode - 1], 8u, prefix, sizeof prefix, reply, sizeof g_reply, 1600, negative);
+    if (n >= 3) { g_reply_n = n; return 1; }
     if (n == -2 && *negative == 0x13) {   /* the S55 form stopped working: fall back to the MG1 form once */
-        n = diag_link_request(link, 0x12, requests[mode], 6u, prefix, sizeof prefix, reply, sizeof reply, 1600, negative);
-        if (n >= 3) { *form = 1; return 1; }
+        n = diag_link_request(link, 0x12, requests[mode], 6u, prefix, sizeof prefix, reply, sizeof g_reply, 1600, negative);
+        if (n >= 3) { g_reply_n = n; *form = 1; return 1; }
         return n == -2 ? 0 : -1;
     }
     return -1;
@@ -329,7 +335,7 @@ static const char *self_path(const char *argv0, char *buf, size_t cap) {
 int main(int argc, char **argv) {
     const char *host = 0, *self, *text;
     unsigned port = 6801, mode = 3, want, negative = 0, period_ms = HOLD_PERIOD_MS;
-    int i, transport = DIAG_AUTO, once = 0, cycle = 0, guard = 0, form = 0, result = -1, rpm = -1, hold_fd = -1, readback = 0;
+    int i, transport = DIAG_AUTO, once = 0, cycle = 0, guard = 0, form = 0, result = -1, rpm = -1, hold_fd = -1, readback = 0, raw = 0;
     pid_t hold_pid = -1;
     char selfbuf[512], line[160];
     struct diag_link link;
@@ -346,6 +352,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--guard")) guard = 1;                     /* with --cycle: auto above RPM_GUARD_ON */
         else if (!strcmp(argv[i], "--form") && i+1 < argc) form = (int)number(argv[++i], 0, 2);
         else if (!strcmp(argv[i], "--read")) readback = 1;                   /* print 22 60FD as the DME answers it */
+        else if (!strcmp(argv[i], "--raw")) raw = 1;                         /* also print the DME's reply bytes */
         else if (!strcmp(argv[i], "--transport") && i+1 < argc && !strcmp(argv[i+1], "hsfz")) {
             transport = DIAG_HSFZ; ++i;
         } else if (!strcmp(argv[i], "--transport") && i+1 < argc && !strcmp(argv[i+1], "most")) {
@@ -415,6 +422,11 @@ int main(int argc, char **argv) {
     } else text = "Diagnostic gateway unavailable";
     if (cycle) printf("rpm=%d form=%d sent=%u result=%s\n", rpm, form, want, text);
     else puts(text);
+    if (raw && g_reply_n > 0) {
+        printf("reply:");
+        for (i = 0; i < g_reply_n; ++i) printf(" %02X", g_reply[i]);
+        putchar('\n');
+    }
     result_done();
     diag_link_close(&link);
 
