@@ -1,14 +1,15 @@
-// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap, laid out like iDrive 6's own mode pages (the eDRIVE mode
-// page): a coloured state title, two description lines, the buttons (Open or Close, Auto) on the left, and the car on
-// the right. When the page opens the car arrives with the HMI's dolly-zoom fade (12 frames, 80 ms each); a confirmed
-// state change fades an accent bar in under the car (6 frames); Auto fades it out again. The arrival's frame count
-// and pace come from animation.txt next to the plugin, so the tool can tune them without a rebuild. The buttons drive the same
-// worker as MHD+ Suite's flap page; the hold's state file is read on focus and every 2 s while the page is shown.
+// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap, laid out like iDrive 6's own mode pages: a blue state title,
+// two description lines and the buttons (Open or Close, Auto) on the left, the car seen from behind on the right. The
+// car is one still image; a transparent strip over its tailpipes carries the accent: the bores glow warm and breathe
+// while the flap is held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. Accents fade
+// in over 10 frames, a change fades the old one out first. Pace from animation.txt next to the plugin. The buttons drive
+// the same worker as MHD+ Suite's flap page; the hold's state file is read on focus and every 2 s while shown.
 // Framework use is limited to calls the other iDriveDeck plugins already make, so the imported symbols are the same.
 #include "plugin_factory.h"
 #include "diagnostic_worker.h"
 #include "diagnostic_gateway.h"
 #include <stdio.h>
+#include <string.h>
 #include <sys/wait.h>
 
 namespace {
@@ -18,16 +19,17 @@ const unsigned kBeat = 0x45584842u;    // 'EXHB'
 const unsigned kAnim = 0x45584841u;    // 'EXHA'
 const char kWorker[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/exhaust-flap-worker-qnx";
 const char kGatewayFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/gateway-ip.txt";
+const char kAnimFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/animation.txt";   // "frame_ms=40 pulse=1 pulse_ms=110"
 const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the worker's hold
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
 const unsigned kPage = 100u;
 const unsigned kBeatMs = 2000u;
-const char kAnimFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/animation.txt";   // "frames=24 frame_ms=40"
-// image ids (ExhaustFlap_ALL_Images.zip): titles, the car's arrival, the car's states, the accent fades
-const unsigned kTitle[4] = {56342u, 56340u, 56341u, 56343u};        // auto, open, closed, unknown
-const unsigned kStill[4] = {56370u, 56371u, 56372u, 56373u};
-const unsigned kArriveFirst = 56400u, kArriveMax = 48u;
-const unsigned kAccentFirst[3] = {0u, 56380u, 56386u}, kAccentCount = 6u;   // open, closed
+// image ids (ExhaustFlap_ALL_Images.zip)
+const unsigned kTitle[4] = {56342u, 56340u, 56341u, 56343u};   // auto, open, closed, unknown
+const unsigned kNone = 56510u;                                  // the accent strip, empty
+const unsigned kFadeFirst[3] = {0u, 56511u, 56521u}, kFade = 10u;   // open, closed: faint ... full
+const unsigned kPulseFirst = 56531u, kPulse = 8u;               // open, breathing: full ... faint
+struct Run { unsigned first; unsigned count; int step; };
 }
 
 class ExhaustFlap : public bmw::PluginApp {
@@ -41,22 +43,27 @@ class ExhaustFlap : public bmw::PluginApp {
     bool focused_;
     unsigned beat_;        // heartbeat chain id
     unsigned anim_;        // animation chain id: a tick from an older sequence does nothing
-    unsigned frameId_;     // next frame to show
-    int framesLeft_, step_;
-    unsigned finalId_;
-    unsigned arriveCount_, frameMs_;   // from animation.txt: how many arrival frames the image zip holds, and the pace
+    Run runs_[2];          // what is left to play: at most a fade out, then a fade in
+    unsigned nRuns_, run_, frame_;
+    bool pulsing_;
+    int pulseDir_;
+    unsigned pulseAt_;
+    unsigned frameMs_, pulseMs_;
+    bool pulseOn_;
 
+    static unsigned keyValue(const char* line, const char* key, unsigned fallback, unsigned lo, unsigned hi) {
+        const char* at = strstr(line, key);
+        unsigned v;
+        if (!at || sscanf(at + strlen(key), "%u", &v) != 1 || v < lo || v > hi) return fallback;
+        return v;
+    }
     void readAnimation() {
         FILE* f = fopen(kAnimFile, "r");
-        char line[120];
-        unsigned frames, ms;
-        arriveCount_ = 24u; frameMs_ = 40u;
-        if (!f) return;
-        if (fgets(line, sizeof line, f) && sscanf(line, "frames=%u frame_ms=%u", &frames, &ms) == 2) {
-            if (frames >= 2u && frames <= kArriveMax) arriveCount_ = frames;
-            if (ms >= 16u && ms <= 500u) frameMs_ = ms;
-        }
-        fclose(f);
+        char line[160] = "";
+        if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
+        frameMs_ = keyValue(line, "frame_ms=", 40u, 16u, 500u);
+        pulseMs_ = keyValue(line, "pulse_ms=", 110u, 30u, 1000u);
+        pulseOn_ = keyValue(line, "pulse=", 1u, 0u, 1u) == 1u;
     }
 
     static unsigned holdMode() {
@@ -88,30 +95,49 @@ class ExhaustFlap : public bmw::PluginApp {
         post(bmw::Message(0x40000003u, data), delay);
     }
     void postPoll() { postEvent(kPoll, generation_, 100u); }
-    // Show a run of frames, then the final image. step -1 plays a run backwards from its last frame.
-    void play(unsigned first, unsigned count, int step, unsigned finalId) {
+    void accent(unsigned id) { updateModel(68u, bmw::ImageID(id)); }
+    static unsigned fullOf(unsigned mode) { return mode == kOpen || mode == kClosed ? kFadeFirst[mode] + kFade - 1u : kNone; }
+    // Fade the accent from `from` (open/closed/none) to the current state: the old one out, then the new one in.
+    void transition(unsigned from) {
         ++anim_;
-        frameId_ = step > 0 ? first : first + count - 1u;
-        framesLeft_ = static_cast<int>(count);
-        step_ = step;
-        finalId_ = finalId;
+        nRuns_ = run_ = frame_ = 0;
+        pulsing_ = false;
+        if ((from == kOpen || from == kClosed) && from != current_) {
+            Run r = {kFadeFirst[from] + kFade - 1u, kFade, -1}; runs_[nRuns_++] = r;
+        }
+        if ((current_ == kOpen || current_ == kClosed) && from != current_) {
+            Run r = {kFadeFirst[current_], kFade, 1}; runs_[nRuns_++] = r;
+        }
         tick();
     }
     void tick() {
-        if (framesLeft_ <= 0) { updateModel(67u, bmw::ImageID(finalId_)); return; }
-        updateModel(67u, bmw::ImageID(frameId_));
-        frameId_ = static_cast<unsigned>(static_cast<int>(frameId_) + step_);
-        --framesLeft_;
-        postEvent(kAnim, anim_, frameMs_);
+        if (run_ < nRuns_) {
+            const Run& r = runs_[run_];
+            accent(static_cast<unsigned>(static_cast<int>(r.first) + r.step * static_cast<int>(frame_)));
+            if (++frame_ >= r.count) { ++run_; frame_ = 0; }
+            postEvent(kAnim, anim_, frameMs_);
+            return;
+        }
+        if (!pulsing_) accent(fullOf(current_));
+        if (current_ == kOpen && pulseOn_ && focused_) {   // the open glow breathes while the page is shown
+            if (!pulsing_) { pulsing_ = true; pulseAt_ = 0u; pulseDir_ = 1; }
+            else {
+                accent(kPulseFirst + pulseAt_);
+                if (pulseAt_ == kPulse - 1u) pulseDir_ = -1;
+                else if (pulseAt_ == 0u && pulseDir_ < 0) pulseDir_ = 1;
+                pulseAt_ = static_cast<unsigned>(static_cast<int>(pulseAt_) + pulseDir_);
+            }
+            postEvent(kAnim, anim_, pulseMs_);
+        } else pulsing_ = false;
     }
-    void showStill() { ++anim_; framesLeft_ = 0; updateModel(67u, bmw::ImageID(kStill[current_ & 3u])); }
     bool busy() const { return pipe_ >= 0 || child_ > 0; }
     void refresh() {
         unsigned mode = holdMode();
         if (mode == current_) return;
+        unsigned previous = current_;
         current_ = mode;
         describe();
-        showStill();
+        transition(previous);
     }
     void reap() {
         if (child_ <= 0) return;
@@ -160,7 +186,8 @@ class ExhaustFlap : public bmw::PluginApp {
         ++beat_;
         if (!busy()) { current_ = holdMode(); describe(); }
         readAnimation();
-        play(kArriveFirst, arriveCount_, 1, kStill[current_ & 3u]);   // the car arrives, as on the HMI's own pages
+        accent(kNone);
+        transition(kAuto);   // the page opens on the plain car, then the state's accent fades in
         postEvent(kBeat, beat_, kBeatMs);
         return true;
     }
@@ -170,7 +197,8 @@ public:
                 bmw::RHMIInterfaceVersion version, const bmw::Bundle& cfg, const bmw::Bundle& res)
         : PluginApp(d, name, maj, min, version, cfg, res), child_(-1), pipe_(-1),
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
-          anim_(0), frameId_(0), framesLeft_(0), step_(1), finalId_(0), arriveCount_(24), frameMs_(40) {}
+          anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
+          frameMs_(40), pulseMs_(110), pulseOn_(true) {}
     virtual ~ExhaustFlap() { stopWorker(); }
     virtual bool onFinalize() { stopWorker(); return true; }
     virtual bool onInit() {
@@ -187,7 +215,7 @@ public:
         current_ = holdMode();
         describe();
         status("");
-        updateModel(67u, bmw::ImageID(56350u));   // no car until the page is shown
+        accent(kNone);
         if (child_ > 0) postPoll();
         return true;
     }
@@ -195,7 +223,7 @@ public:
         if (key != kPoll && key != kClear && key != kBeat && key != kAnim) return PluginApp::invokeDataUpdate(key, data);
         unsigned tag;
         if (!data.readUInt32(tag)) return false;
-        if (key == kAnim) { if (tag == anim_) tick(); return true; }
+        if (key == kAnim) { if (tag == anim_ && (focused_ || run_ < nRuns_)) tick(); return true; }
         if (key == kBeat) {
             if (tag != beat_ || !focused_) return true;   // an old chain, or the page is gone
             if (!busy()) refresh();
@@ -216,11 +244,7 @@ public:
                     unsigned previous = current_;
                     current_ = requested_;
                     describe();
-                    if (current_ == kOpen || current_ == kClosed)
-                        play(kAccentFirst[current_], kAccentCount, 1, kStill[current_]);          // accent fades in
-                    else if (previous == kOpen || previous == kClosed)
-                        play(kAccentFirst[previous], kAccentCount, -1, kStill[kAuto]);           // accent fades out
-                    else showStill();
+                    transition(previous);
                     status("");
                 } else {
                     status(used_ ? result_ : "No result from the flap worker.");

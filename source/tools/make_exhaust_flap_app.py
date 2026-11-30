@@ -310,17 +310,247 @@ def build_idrive(args):
             archive.writestr(f"{identifier}.png", buffer.getvalue())
     print("wrote", args.manifests / f"{NAME}.manifest", args.manifests / f"{NAME}.xml", args.images, "(%d images)" % len(images))
 
+
+# ---------------------------------------------------------------- rear layout: the car stands still, seen from behind
+# The page as on the HMI's mode pages (title, two description lines, buttons on the left), the car on the right as one
+# still image, and over its exhaust a transparent strip that carries the accent: the tailpipes glow warm when the flap
+# is held open, take a cool blue rim when it is held closed, and stay plain metal in Auto. Ten fade frames per state
+# (40 ms each, the accent fade of the eDRIVE page) and eight pulse frames for a slow breathing glow while open.
+from PIL import ImageFilter
+
+RW, RH = 600, 320                     # the car image (layout units)
+FADE, PULSE = 10, 8
+OPEN_CORE, OPEN_EDGE, OPEN_BLOOM = (255, 214, 150), (236, 84, 24), (255, 96, 30)
+CLOSED_RIM, CLOSED_BLOOM, CLOSED_CORE = (110, 170, 255), (50, 110, 240), (16, 30, 70)
+REAR_TIPS = ((138, 268, 16), (176, 268, 16), (424, 268, 16), (462, 268, 16))   # placeholder car: x, y, outer radius
+
+
+def bez(p0, p1, p2, p3, n=20):
+    return [tuple(((1 - t) ** 3) * a + 3 * ((1 - t) ** 2) * t * b + 3 * (1 - t) * t * t * c + (t ** 3) * d
+                  for a, b, c, d in zip(p0, p1, p2, p3)) for t in (i / n for i in range(n + 1))]
+
+
+def mirror(points):
+    return [(RW - x, y) for x, y in reversed(points)]
+
+
+def rear_car(paint, scale=4):
+    """A rear view of a compact M coupe in the HMI's render style: dark scene, paint with a shoulder highlight, quad tips.
+    A stand-in until the head unit's own render (or a press render) is supplied with --car."""
+    S = scale
+    W, H = RW * S, RH * S
+    sc = lambda pts: [(x * S, y * S) for x, y in pts]
+    img = Image.new("RGBA", (W, H))
+    shadow = Image.new("RGBA", (W, H))
+    ImageDraw.Draw(shadow).ellipse((22 * S, 292 * S, 578 * S, 320 * S), fill=(0, 0, 0, 230))
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(8 * S)))
+    d = ImageDraw.Draw(img)
+    for x0 in (52, 486):                                                     # tyres, under the body
+        d.rounded_rectangle((x0 * S, 240 * S, (x0 + 62) * S, 312 * S), radius=8 * S, fill=(16, 16, 18, 255))
+        for k in range(4):
+            d.line(((x0 + 8) * S, (296 + k * 4) * S, (x0 + 54) * S, (296 + k * 4) * S), fill=(30, 30, 34, 255), width=S)
+    left = (bez((300, 293), (200, 293), (110, 294), (78, 289)) + bez((78, 289), (52, 284), (44, 262), (42, 240)) +
+            bez((42, 240), (38, 222), (26, 210), (28, 192)) + bez((28, 192), (30, 168), (56, 140), (100, 128)) +
+            bez((100, 128), (140, 118), (220, 114), (300, 113)))
+    body = sc(left + mirror(left)[1:])
+    mask = Image.new("L", (W, H)); ImageDraw.Draw(mask).polygon(body, fill=255)
+    grad = Image.new("RGBA", (W, H))
+    gd = ImageDraw.Draw(grad)
+    import math
+    for y in range(0, H, 2):                                                 # paint: lit shoulders, darker bumper
+        t = y / H
+        k = 1.0 + 0.35 * math.exp(-((t - 0.43) / 0.05) ** 2) - 0.5 * max(0.0, t - 0.55)
+        gd.rectangle((0, y, W, y + 1), fill=tuple(min(255, int(c * k)) for c in paint) + (255,))
+    side = Image.new("L", (W, H)); sd = ImageDraw.Draw(side)
+    for x in range(0, W, 2):                                                 # round flanks: darker toward the sides
+        u = abs(x / W - 0.5) * 2
+        sd.rectangle((x, 0, x + 1, H), fill=int(255 * (1 - 0.4 * u ** 3)))
+    shade = Image.new("RGBA", (W, H), (0, 0, 0, 255)); shade.putalpha(side.point(lambda v: 255 - v))
+    grad.alpha_composite(shade)
+    img.paste(grad, (0, 0), mask)
+    d = ImageDraw.Draw(img)
+    d.line(sc(bez((34, 196), (60, 150), (120, 128), (200, 122)) ), fill=tuple(min(255, c + 70) for c in paint) + (255,), width=2 * S)
+    d.line(sc(mirror(bez((34, 196), (60, 150), (120, 128), (200, 122)))), fill=tuple(min(255, c + 70) for c in paint) + (255,), width=2 * S)
+    roof = (bez((300, 34), (238, 34), (204, 36), (192, 46)) + bez((192, 46), (172, 70), (140, 100), (118, 120)))
+    cabin = sc(roof + mirror(roof)[1:])
+    d.polygon(cabin, fill=tuple(int(c * 0.8) for c in paint) + (255,))
+    glass = (bez((300, 44), (246, 44), (218, 46), (208, 54)) + bez((208, 54), (192, 72), (170, 94), (156, 110)))
+    d.polygon(sc(glass + mirror(glass)[1:] + [(156, 110)]), fill=(14, 16, 20, 255))
+    d.polygon(sc([(214, 56), (300, 56), (290, 70), (204, 70)]), fill=(30, 34, 42, 255))   # glass reflection
+    d.line(sc(bez((176, 112), (240, 104), (360, 104), (424, 112))), fill=tuple(min(255, c + 40) for c in paint) + (255,), width=2 * S)
+    d.line(sc(bez((150, 120), (220, 112), (380, 112), (450, 120))), fill=tuple(int(c * 0.55) for c in paint) + (255,), width=3 * S)
+    for side in (1, -1):                                                     # L-shaped taillights
+        lamp = [(40, 160), (60, 146), (156, 138), (166, 146), (164, 170), (66, 180), (44, 176)]
+        pts = lamp if side == 1 else [(RW - x, y) for x, y in lamp]
+        d.polygon(sc(pts), fill=(52, 6, 8, 255))
+        for off in (0, 7):
+            l = [(62 + off, 154 + off * 0.3), (150 - off, 147 + off * 0.3), (150 - off, 168 - off * 0.2)]
+            l = l if side == 1 else [(RW - x, y) for x, y in l]
+            d.line(sc(l), fill=(255, 52, 46, 255), width=3 * S, joint="curve")
+    d.rounded_rectangle(sc([(246, 170), (354, 212)]), radius=4 * S, fill=tuple(int(c * 0.7) for c in paint) + (255,))
+    d.rounded_rectangle(sc([(254, 175), (346, 207)]), radius=2 * S, fill=(30, 30, 34, 255), outline=(86, 86, 92, 255), width=S)
+    d.line(sc(bez((60, 226), (200, 230), (400, 230), (540, 226))), fill=tuple(int(c * 0.6) for c in paint) + (255,), width=S)
+    for x in (66, 512):
+        d.rectangle(sc([(x, 238), (x + 22, 243)]), fill=(120, 14, 16, 255))
+    d.polygon(sc([(104, 250), (496, 250), (508, 294), (92, 294)]), fill=(12, 12, 14, 255))   # diffuser
+    for x in range(214, 396, 26):
+        d.line(sc([(x, 252), (x - 2, 292)]), fill=(34, 34, 38, 255), width=2 * S)
+    for cx, cy, r in REAR_TIPS:                                              # quad tailpipes: polished ring, dark bore
+        d.ellipse(sc([(cx - r - 2, cy - r * 0.9 - 2), (cx + r + 2, cy + r * 0.9 + 2)]), fill=(6, 6, 8, 255))
+        d.ellipse(sc([(cx - r, cy - r * 0.9), (cx + r, cy + r * 0.9)]), fill=(176, 178, 184, 255))
+        d.ellipse(sc([(cx - r, cy - r * 0.9 + 3), (cx + r, cy + r * 0.9)]), fill=(120, 122, 128, 255))
+        d.ellipse(sc([(cx - r * 0.76, cy - r * 0.68), (cx + r * 0.76, cy + r * 0.72)]), fill=(8, 8, 10, 255))
+        d.arc(sc([(cx - r, cy - r * 0.9), (cx + r, cy + r * 0.9)]), start=200, end=330, fill=(230, 232, 236, 255), width=S)
+    return img.resize((RW, RH), Image.LANCZOS)
+
+
+def supplied_car(path, tips_text):
+    car = Image.open(path).convert("RGBA")
+    car = car.crop(car.getbbox())
+    k = min(RW / car.width, RH / car.height)
+    w, h = int(car.width * k), int(car.height * k)
+    canvas = Image.new("RGBA", (RW, RH))
+    ox, oy = (RW - w) // 2, RH - h
+    canvas.alpha_composite(car.resize((w, h), Image.LANCZOS), (ox, oy))
+    tips = []
+    for part in tips_text.split(";"):
+        x, y, r = (float(v) for v in part.split(","))
+        tips.append((ox + x * w, oy + y * h, r * w))
+    return canvas, tuple(tips)
+
+
+def overlay_box(tips):
+    m = max(r for _, _, r in tips) * 3.2
+    x0 = int(max(0, min(x for x, _, _ in tips) - m)); x1 = int(min(RW, max(x for x, _, _ in tips) + m))
+    y0 = int(max(0, min(y for _, y, _ in tips) - m)); return (x0, y0, x1, RH)
+
+
+def accent(tips, box, kind, a, pulse=1.0, scale=4):
+    """The transparent strip over the tailpipes. kind open/closed, a 0..1 the fade, pulse the breathing factor."""
+    S = scale
+    x0, y0, x1, y1 = box
+    W, H = (x1 - x0) * S, (y1 - y0) * S
+    out = Image.new("RGBA", (W, H))
+    if a <= 0:
+        return out.resize((x1 - x0, y1 - y0))
+    bloom = Image.new("RGBA", (W, H)); bd = ImageDraw.Draw(bloom)
+    core = Image.new("RGBA", (W, H)); cd = ImageDraw.Draw(core)
+    for tx, ty, r in tips:
+        cx, cy = (tx - x0) * S, (ty - y0) * S
+        R = r * S
+        ri = R * 0.74
+        if kind == "open":
+            g = a * pulse
+            bd.ellipse((cx - R * 2.0, cy - R * 1.6, cx + R * 2.0, cy + R * 1.8), fill=(*OPEN_BLOOM, int(150 * g)))
+            fy = (RH - 6 - y0) * S                                           # light on the ground under the tip
+            bd.ellipse((cx - R * 1.8, fy - R * 0.35, cx + R * 1.8, fy + R * 0.35), fill=(*OPEN_BLOOM, int(110 * g)))
+            steps = 14
+            for i in range(steps, 0, -1):                                    # the bore: hot core, red-orange edge
+                t = i / steps
+                col = tuple(int(OPEN_CORE[c] * (1 - t) + OPEN_EDGE[c] * t) for c in range(3))
+                cd.ellipse((cx - ri * t, cy - ri * 0.92 * t, cx + ri * t, cy + ri * 0.96 * t), fill=(*col, int(255 * g)))
+        else:
+            g = a
+            bd.ellipse((cx - R * 1.7, cy - R * 1.4, cx + R * 1.7, cy + R * 1.5), fill=(*CLOSED_BLOOM, int(95 * g)))
+            cd.ellipse((cx - ri, cy - ri * 0.92, cx + ri, cy + ri * 0.96), fill=(*CLOSED_CORE, int(220 * g)))
+            cd.ellipse((cx - ri, cy - ri * 0.92, cx + ri, cy + ri * 0.96), outline=(*CLOSED_RIM, int(255 * g)), width=int(2.2 * S))
+    out.alpha_composite(bloom.filter(ImageFilter.GaussianBlur(9 * S)))
+    out.alpha_composite(core)
+    return out.resize((x1 - x0, y1 - y0), Image.LANCZOS)
+
+
+def build_rear(args):
+    manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()
+    manifest.find("name").text = NAME
+    manifest.find("file").text = "{pluginDir}/" + NAME
+    manifest.find("config/dependencies/pluginAppConnector/id").text = str(CONNECTOR)
+    params = manifest.find("config/parameters")
+    params.find("DescFile").text = "{pluginDir}/%s.xml" % NAME
+    params.find("ImageDBFile").text = "{pluginDir}/%s_ALL_Images.zip" % NAME
+    ET.indent(manifest, space="  ")
+    ET.ElementTree(manifest).write(args.manifests / f"{NAME}.manifest", encoding="utf-8", xml_declaration=True)
+
+    if args.car:
+        if not args.tips:
+            raise SystemExit("--car needs --tips x,y,r;... (normalised to the supplied image)")
+        car, tips = supplied_car(args.car, args.tips)
+    else:
+        car, tips = rear_car(tuple(int(v) for v in args.paint.split(","))), REAR_TIPS
+    box = overlay_box(tips)
+    CX, CY = 620, 52                                                         # where the car sits on the page
+
+    doc = ET.Element("pluginApps")
+    app = ET.SubElement(doc, "pluginApp", applicationType="VehicleInformation", applicationWeight=str(WEIGHT), text=TITLE)
+    entry = ET.SubElement(app, "entryButton", id="1", action="10")
+    entry_props = ET.SubElement(entry, "properties")
+    ET.SubElement(entry_props, "property", id="22", value="true")
+    ET.SubElement(entry_props, "property", id="23", value="2")
+    actions = ET.SubElement(app, "actions")
+    ET.SubElement(actions, "hmiAction", id="10", target="100")
+    for action in (25, 26):
+        ET.SubElement(actions, "raAction", id=str(action))
+    models = ET.SubElement(app, "models")
+    for model in (51, 52, 53, 54):
+        ET.SubElement(models, "raDataModel", id=str(model), modelType="Richtext")
+    for model, image in ((65, 56014), (66, 56343), (67, 56500), (68, 56510)):
+        ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
+    states = ET.SubElement(app, "hmiStates")
+    page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
+    group = ET.SubElement(page, "components")
+    position(ET.SubElement(group, "image", id="230", model="66"), 130, 56, 460, 64, artwork=True)
+    position(ET.SubElement(group, "label", id="322", model="53"), 130, 128, 470, 36)
+    position(ET.SubElement(group, "label", id="323", model="54"), 130, 164, 470, 36)
+    for index, (y, action, text) in enumerate(((236, 26, "Open"), (296, 25, "Auto"))):
+        button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text=text)
+        if index == 0: button.set("model", "52")
+        position(button, 130, y, 440, 52)
+        ET.SubElement(button.find("properties"), "property", id="22", value="true")
+    position(ET.SubElement(group, "label", id="321", model="51"), 130, 400, 1000, 40)
+    position(ET.SubElement(group, "image", id="231", model="67"), CX, CY, RW, RH, artwork=True)            # the car, still
+    position(ET.SubElement(group, "image", id="232", model="68"), CX + box[0], CY + box[1],
+             box[2] - box[0], box[3] - box[1], artwork=True)                                                 # the accent over it
+    ET.indent(doc, space="  ")
+    ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
+
+    try:
+        title_font = ImageFont.truetype(args.font.replace("-Bold", ""), 46)
+    except OSError:
+        title_font = ImageFont.load_default(size=46)
+    images = {56014: Image.new("RGBA", (1, 1)), 56500: car}
+    for identifier, text in ((56340, "Open"), (56341, "Closed"), (56342, "Auto"), (56343, "")):
+        images[identifier] = title_image(text, TITLE_BLUE, title_font)
+    images[56510] = accent(tips, box, "open", 0.0)
+    for i in range(FADE):                                    # 56511..56520 open fades in, 56521..56530 closed fades in
+        t = (i + 1) / FADE
+        e = t * t * (3 - 2 * t)
+        images[56511 + i] = accent(tips, box, "open", e)
+        images[56521 + i] = accent(tips, box, "closed", e)
+    import math
+    for i in range(PULSE):                                   # 56531..56538: the open glow breathing, played back and forth
+        images[56531 + i] = accent(tips, box, "open", 1.0, pulse=0.72 + 0.28 * math.cos(math.pi * i / (PULSE - 1)))
+    with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
+        for identifier, image in sorted(images.items()):
+            buffer = BytesIO()
+            image.save(buffer, format="PNG", optimize=True)
+            archive.writestr(f"{identifier}.png", buffer.getvalue())
+    print("wrote", args.manifests / f"{NAME}.xml", args.images, "(%d images, accent strip %s)" % (len(images), box))
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifests", type=Path, default=Path(__file__).resolve().parents[1] / "native" / "manifests")
     parser.add_argument("--images", type=Path, required=True, help="output path for ExhaustFlap_ALL_Images.zip")
     parser.add_argument("--font", default="DejaVuSans-Bold.ttf")
-    parser.add_argument("--layout", choices=("idrive", "glyph", "tiles2", "tiles3"), default="idrive")
+    parser.add_argument("--layout", choices=("rear", "idrive", "glyph", "tiles2", "tiles3"), default="rear")
+    parser.add_argument("--paint", default="104,108,116", help="rear layout placeholder paint, r,g,b")
+    parser.add_argument("--tips", default=None, help="with --car: tailpipe centres and radii in the supplied image, "
+                        "normalised 0..1 as x,y,r;x,y,r;... (r relative to the image width)")
     parser.add_argument("--car", type=Path, default=None, help="RGBA PNG of the car render (ideally the head unit's own); a drawn placeholder otherwise")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
     args = parser.parse_args()
     if args.layout == "idrive":
         return build_idrive(args)
+    if args.layout == "rear":
+        return build_rear(args)
     args.tiles = {"tiles3": 3, "tiles2": 2, "glyph": 0}[args.layout]
 
     manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()

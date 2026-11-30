@@ -19,7 +19,8 @@
       <raDataModel id="54" modelType="Richtext" />
       <imageIdModel id="65" imageId="56014" />
       <imageIdModel id="66" imageId="56343" />
-      <imageIdModel id="67" imageId="56350" />
+      <imageIdModel id="67" imageId="56500" />
+      <imageIdModel id="68" imageId="56510" />
     </models>
     <hmiStates>
       <hmiState id="100" text="Exhaust Flap">
@@ -78,10 +79,20 @@
           </label>
           <image id="231" model="67">
             <properties>
-              <property id="20" value="600" />
-              <property id="21" value="20" />
-              <property id="9" value="650" />
-              <property id="10" value="400" />
+              <property id="20" value="620" />
+              <property id="21" value="52" />
+              <property id="9" value="600" />
+              <property id="10" value="320" />
+              <property id="2" value="false" />
+              <property id="3" value="true" />
+            </properties>
+          </image>
+          <image id="232" model="68">
+            <properties>
+              <property id="20" value="706" />
+              <property id="21" value="268" />
+              <property id="9" value="427" />
+              <property id="10" value="104" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>
