@@ -339,20 +339,28 @@ from PIL import ImageFilter
 
 BW, BH = 600, 320                     # the placeholder car is drawn in these units
 RW, RH = 660, 352                     # the car image on the page (layout units)
+MARGIN = 90                           # room left of the car where an arriving car fades out before the text column; the
+                                      # picture area is MARGIN + RW wide and the still car never reaches into it
 FADE, PULSE = 10, 8
 ARRIVE = 12                           # arrival frames per car, 56540 + 100 * n .. (kArrive in exhaust_flap.cpp)
 BUTTON_INSET = 20                     # the focus box starts this far left of the text column
 MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the first (kMaxCars, kCarAction in exhaust_flap.cpp)
 STYLES = ("Drive in", "Reverse in", "Swing in", "Fade in", "Off")   # arrival choices; frames +40 + 12 * style (kStyleAction 35..)
 STYLE_ACTION, PICTURE_RADIO, STYLE_RADIO = 35, 80, 85
+FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 50, 90, 56015    # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
+# The lists: state, OPTION entry, raAction of the first choice, its combinedAction, the hmiAction back, radio model,
+# first radiobutton id. Every id is unique across the app.
+LISTS = ((111, "Picture", CAR_ACTION, 41, 61, PICTURE_RADIO, 400), (112, "Arrival", STYLE_ACTION, 45, 65, STYLE_RADIO, 420),
+         (113, "Left fade", FADE_ACTION, 52, 70, FADE_RADIO, 440))
 
 
-def edge_fade(img, left=120, right=60):
-    """An arrival frame's edges fade out, so a car entering or leaving the picture area never shows a straight cut."""
+def edge_fade(img, left=MARGIN, right=0):
+    """An arrival frame's left margin fades out, so a car entering the picture area never shows a straight cut. The
+    still car starts right of the margin, so it is never touched and nothing jumps when the arrival ends."""
     w = img.width
     mask = Image.new("L", (w, 1), 255)
     for x in range(w):
-        a = min(1.0, x / float(left)) * min(1.0, (w - 1 - x) / float(right))
+        a = min(1.0, x / float(left)) * (min(1.0, (w - 1 - x) / float(right)) if right else 1.0)
         mask.putpixel((x, 0), int(255 * (a * a * (3 - 2 * a))))
     mask = mask.resize(img.size)
     out = img.copy(); out.putalpha(Image.composite(img.split()[3], Image.new("L", img.size, 0), mask))
@@ -445,19 +453,26 @@ def rear_car(paint, scale=4):
 
 
 def supplied_car(path, tips_text):
-    """The picture fitted into the car area (bottom-aligned, centred), its tailpipes in page units, and a function that
-    places another image of the same size (an arrival frame) exactly the same way."""
+    """The picture fitted into the car area (bottom-aligned, centred, right of MARGIN), its tailpipes in page units, and
+    a function that places an arrival frame rendered with the same camera exactly the same way. A frame may be wider
+    than the picture by extra room on its left (as make_glb_car.py renders them): that room fills the margin."""
     src = Image.open(path).convert("RGBA")
     bbox = src.getbbox()
     car = src.crop(bbox)
     k = min(RW / car.width, RH / car.height)
     w, h = int(car.width * k), int(car.height * k)
-    canvas = Image.new("RGBA", (RW, RH))
-    ox, oy = (RW - w) // 2, RH - h
+    canvas = Image.new("RGBA", (MARGIN + RW, RH))
+    ox, oy = MARGIN + (RW - w) // 2, RH - h
     canvas.alpha_composite(car.resize((w, h), Image.LANCZOS), (ox, oy))
+    mr = int(round(MARGIN / k))                            # the margin in the frames' pixels
     def place(frame):
-        out = Image.new("RGBA", (RW, RH))
-        out.alpha_composite(frame.convert("RGBA").crop(bbox).resize((w, h), Image.LANCZOS), (ox, oy))
+        frame = frame.convert("RGBA")
+        ext = frame.width - src.width                      # extra room the renderer gave the frame on its left
+        x0 = bbox[0] + ext - mr
+        region = Image.new("RGBA", (car.width + mr, car.height))
+        region.alpha_composite(frame.crop((max(0, x0), bbox[1], bbox[2] + ext, bbox[3])), (max(0, -x0), 0))
+        out = Image.new("RGBA", (MARGIN + RW, RH))
+        out.alpha_composite(region.resize((w + MARGIN, h), Image.LANCZOS), (ox - MARGIN, oy))
         return out
     tips = []
     for part in tips_text.split(";"):
@@ -574,8 +589,9 @@ def build_rear(args):
     for index, (path, tips_text) in enumerate(zip(paths, tip_texts)):
         frames = {}                                          # style index -> 12 frames
         if str(path) == "drawn":
-            car = rear_car(tuple(int(v) for v in args.paint.split(",")))
-            tips = tuple((x * RW / BW, y * RH / BH, r * RW / BW, r * 0.9 * RW / BW) for x, y, r in REAR_TIPS)
+            drawn = rear_car(tuple(int(v) for v in args.paint.split(",")))
+            car = Image.new("RGBA", (MARGIN + RW, RH)); car.alpha_composite(drawn, (MARGIN, 0))
+            tips = tuple((MARGIN + x * RW / BW, y * RH / BH, r * RW / BW, r * 0.9 * RW / BW) for x, y, r in REAR_TIPS)
         else:
             car, tips, place = supplied_car(path, tips_text)
             for style, dirs in ((0, args.car_drive), (1, args.car_reverse), (2, args.car_swing)):   # the picture's camera
@@ -592,8 +608,8 @@ def build_rear(args):
                 f = car.copy(); f.putalpha(car.split()[3].point(lambda v, k=0.05 + 0.95 * e: int(v * k))); fade.append(f)
             frames[3] = fade
         cars.append((names[index] if index < len(names) else path.stem, car, tips, str(path) != "drawn", frames))
-    box = (0, 0, RW, RH)
-    CX, CY = 570, 36                                                         # where the car sits on the page
+    box = (0, 0, MARGIN + RW, RH)
+    CX, CY = 570 - MARGIN, 36                                                # where the picture area sits on the page
     LX = 40                                                                  # left column, as on the HMI's own pages
 
     doc = ET.Element("pluginApps")
@@ -604,17 +620,18 @@ def build_rear(args):
     ET.SubElement(entry_props, "property", id="23", value="2")
     actions = ET.SubElement(app, "actions")
     ET.SubElement(actions, "hmiAction", id="10", target="100")
-    # OPTION menu: "Picture" and "Arrival" open BMW's own radio lists (the radiobutton BoostDeck's settings use); a
-    # choice tells the plugin and returns to the page (a combined action), which then shows it.
-    pictures = cars if len(cars) > 1 else []
-    styles = [] if args.static else list(STYLES)
+    # OPTION menu: "Picture", "Arrival" and "Left fade" open BMW's own radio lists (the radiobutton BoostDeck's settings
+    # use); a choice tells the plugin and returns to the page (a combined action), which then shows it. Left fade lays a
+    # black-to-clear overlay over the picture's left part, the still and the arrival alike (the page is black there).
+    lists = {111: [c[0] for c in cars] if len(cars) > 1 else [], 112: [] if args.static else list(STYLES),
+             113: [] if args.static else ["Off", "On"]}
     for action in (25, 26):
         ET.SubElement(actions, "raAction", id=str(action))
-    for target, items, ra, back in ((111, pictures, CAR_ACTION, 61), (112, styles, STYLE_ACTION, 65)):
-        if not items: continue
-        ET.SubElement(actions, "hmiAction", id=str(target - 100), target=str(target))   # 11, 12: open the list
-        for i in range(len(items)):
-            combined = ET.SubElement(actions, "combinedAction", id=str(ra + 10 + i))      # 41.., 45..
+    for state, _, ra, comb, back, _, _ in LISTS:
+        if not lists[state]: continue
+        ET.SubElement(actions, "hmiAction", id=str(state - 100), target=str(state))   # 11, 12, 13: open the list
+        for i in range(len(lists[state])):
+            combined = ET.SubElement(actions, "combinedAction", id=str(comb + i))
             inner = ET.SubElement(combined, "actions")
             ET.SubElement(inner, "raAction", id=str(ra + i))
             ET.SubElement(inner, "hmiAction", id=str(back + i), target="100")
@@ -623,14 +640,16 @@ def build_rear(args):
         ET.SubElement(models, "raDataModel", id=str(model), modelType="Richtext")
     for model, image in ((65, 56014), (66, 56343), (67, 56500), (68, 56510)):
         ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
-    for i in range(len(pictures)): ET.SubElement(models, "raBoolModel", id=str(PICTURE_RADIO + i))
-    for i in range(len(styles)): ET.SubElement(models, "raBoolModel", id=str(STYLE_RADIO + i))
+    if lists[113]:
+        ET.SubElement(models, "imageIdModel", id="69", imageId="56014")                # the Left fade overlay, off
+    for state, _, _, _, _, radio, _ in LISTS:
+        for i in range(len(lists[state])): ET.SubElement(models, "raBoolModel", id=str(radio + i))
     states = ET.SubElement(app, "hmiStates")
     page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
-    if pictures or styles:
+    if any(lists.values()):
         options = ET.SubElement(page, "optionComponents")
-        if pictures: ET.SubElement(options, "button", id="40", action="11", text="Picture")
-        if styles: ET.SubElement(options, "button", id="41", action="12", text="Arrival")
+        for n, (state, title, _, _, _, _, _) in enumerate(LISTS):
+            if lists[state]: ET.SubElement(options, "button", id=str(40 + n), action=str(state - 100), text=title)
     group = ET.SubElement(page, "components")
     position(ET.SubElement(group, "image", id="230", model="66"), LX, 40, *TITLE_SIZE, artwork=True)
     position(ET.SubElement(group, "label", id="322", model="53"), LX, 134, 520, 36)
@@ -643,15 +662,16 @@ def build_rear(args):
         position(button, LX - BUTTON_INSET, y, 460 + BUTTON_INSET, 52)
         ET.SubElement(button.find("properties"), "property", id="22", value="true")
     position(ET.SubElement(group, "label", id="321", model="51"), LX, 404, 1140, 40)
-    position(ET.SubElement(group, "image", id="231", model="67"), CX, CY, RW, RH, artwork=True)            # the car, still
+    position(ET.SubElement(group, "image", id="231", model="67"), CX, CY, MARGIN + RW, RH, artwork=True)   # the car, still
     position(ET.SubElement(group, "image", id="232", model="68"), CX + box[0], CY + box[1],
              box[2] - box[0], box[3] - box[1], artwork=True)                                                 # the accent over it
-    for state, title, items, ra, radio, base in ((111, "Picture", [c[0] for c in pictures], CAR_ACTION, PICTURE_RADIO, 400),
-                                                (112, "Arrival", styles, STYLE_ACTION, STYLE_RADIO, 420)):
-        if not items: continue
+    if lists[113]:
+        position(ET.SubElement(group, "image", id="233", model="69"), CX, CY, MARGIN + RW, RH, artwork=True)  # over both
+    for state, title, _, comb, _, radio, base in LISTS:
+        if not lists[state]: continue
         sub = ET.SubElement(ET.SubElement(states, "hmiState", id=str(state), parentId="100", text=title), "components")
-        for i, text in enumerate(items):
-            ET.SubElement(sub, "radiobutton", id=str(base + i), action=str(ra + 10 + i), model=str(radio + i), text=text)
+        for i, text in enumerate(lists[state]):
+            ET.SubElement(sub, "radiobutton", id=str(base + i), action=str(comb + i), model=str(radio + i), text=text)
     ET.indent(doc, space="  ")
     ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
 
@@ -660,6 +680,13 @@ def build_rear(args):
     except OSError:
         title_font = ImageFont.load_default(size=TITLE_FONT)
     images = {56014: Image.new("RGBA", (1, 1))}
+    if lists[113]:                                           # Left fade: black, clear from 150 units into the car
+        ov = Image.new("L", (MARGIN + RW, 1))
+        for x in range(MARGIN + RW):
+            a = min(1.0, max(0.0, (x - 0.3 * MARGIN) / (MARGIN + 150 - 0.3 * MARGIN)))
+            ov.putpixel((x, 0), int(255 * (1 - a * a * (3 - 2 * a))))
+        overlay = Image.new("RGBA", (MARGIN + RW, RH), (0, 0, 0, 255)); overlay.putalpha(ov.resize((MARGIN + RW, RH)))
+        images[FADE_OVERLAY] = overlay
     for identifier, text, rgb in ((56340, "Open", TITLE_OPEN), (56341, "Closed", TITLE_CLOSED), (56342, "Auto", TITLE_AUTO),
                                   (56343, "", TITLE_AUTO)):
         images[identifier] = title_image(text, rgb, title_font, TITLE_SIZE)

@@ -67,6 +67,19 @@
           <hmiAction id="69" target="100" />
         </actions>
       </combinedAction>
+      <hmiAction id="13" target="113" />
+      <combinedAction id="52">
+        <actions>
+          <raAction id="50" />
+          <hmiAction id="70" target="100" />
+        </actions>
+      </combinedAction>
+      <combinedAction id="53">
+        <actions>
+          <raAction id="51" />
+          <hmiAction id="71" target="100" />
+        </actions>
+      </combinedAction>
     </actions>
     <models>
       <raDataModel id="51" modelType="Richtext" />
@@ -77,6 +90,7 @@
       <imageIdModel id="66" imageId="56343" />
       <imageIdModel id="67" imageId="56500" />
       <imageIdModel id="68" imageId="56510" />
+      <imageIdModel id="69" imageId="56014" />
       <raBoolModel id="80" />
       <raBoolModel id="81" />
       <raBoolModel id="82" />
@@ -86,12 +100,15 @@
       <raBoolModel id="87" />
       <raBoolModel id="88" />
       <raBoolModel id="89" />
+      <raBoolModel id="90" />
+      <raBoolModel id="91" />
     </models>
     <hmiStates>
       <hmiState id="100" text="Exhaust Flap 2">
         <optionComponents>
           <button id="40" action="11" text="Picture" />
           <button id="41" action="12" text="Arrival" />
+          <button id="42" action="13" text="Left fade" />
         </optionComponents>
         <components>
           <image id="230" model="66">
@@ -148,9 +165,9 @@
           </label>
           <image id="231" model="67">
             <properties>
-              <property id="20" value="570" />
+              <property id="20" value="480" />
               <property id="21" value="36" />
-              <property id="9" value="660" />
+              <property id="9" value="750" />
               <property id="10" value="352" />
               <property id="2" value="false" />
               <property id="3" value="true" />
@@ -158,9 +175,19 @@
           </image>
           <image id="232" model="68">
             <properties>
-              <property id="20" value="570" />
+              <property id="20" value="480" />
               <property id="21" value="36" />
-              <property id="9" value="660" />
+              <property id="9" value="750" />
+              <property id="10" value="352" />
+              <property id="2" value="false" />
+              <property id="3" value="true" />
+            </properties>
+          </image>
+          <image id="233" model="69">
+            <properties>
+              <property id="20" value="480" />
+              <property id="21" value="36" />
+              <property id="9" value="750" />
               <property id="10" value="352" />
               <property id="2" value="false" />
               <property id="3" value="true" />
@@ -183,6 +210,12 @@
           <radiobutton id="422" action="47" model="87" text="Swing in" />
           <radiobutton id="423" action="48" model="88" text="Fade in" />
           <radiobutton id="424" action="49" model="89" text="Off" />
+        </components>
+      </hmiState>
+      <hmiState id="113" parentId="100" text="Left fade">
+        <components>
+          <radiobutton id="440" action="52" model="90" text="Off" />
+          <radiobutton id="441" action="53" model="91" text="On" />
         </components>
       </hmiState>
     </hmiStates>

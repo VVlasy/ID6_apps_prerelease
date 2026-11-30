@@ -104,9 +104,9 @@
           </label>
           <image id="231" model="67">
             <properties>
-              <property id="20" value="570" />
+              <property id="20" value="480" />
               <property id="21" value="36" />
-              <property id="9" value="660" />
+              <property id="9" value="750" />
               <property id="10" value="352" />
               <property id="2" value="false" />
               <property id="3" value="true" />
@@ -114,9 +114,9 @@
           </image>
           <image id="232" model="68">
             <properties>
-              <property id="20" value="570" />
+              <property id="20" value="480" />
               <property id="21" value="36" />
-              <property id="9" value="660" />
+              <property id="9" value="750" />
               <property id="10" value="352" />
               <property id="2" value="false" />
               <property id="3" value="true" />

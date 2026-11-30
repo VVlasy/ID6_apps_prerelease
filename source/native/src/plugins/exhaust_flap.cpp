@@ -5,8 +5,8 @@
 // held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. A change fades the old accent out
 // first. Pace and switches from animation.txt next to the plugin. The buttons drive the same worker as MHD+ Suite's flap
 // page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out.
-// OPTION menu: "Picture" and "Arrival" open radio lists (BMW's radiobutton); the choices are kept in settings.txt next to
-// the plugin. Picture n's image, accents and arrivals sit 100 * n image ids above picture 0's; its arrival in style s
+// OPTION menu: "Picture", "Arrival" and "Left fade" open radio lists (BMW's radiobutton); the choices are kept in
+// settings.txt next to the plugin. Left fade switches a black-to-clear overlay over the picture's left part. Picture n's image, accents and arrivals sit 100 * n image ids above picture 0's; its arrival in style s
 // (0 drive in, 1 reverse in, 2 swing in, 3 fade in) at +40 + 12 s. A picture without the chosen style fades in.
 // Framework use is limited to calls the other iDriveDeck plugins already make; setProperty and Parcel(bool), which only
 // the entrynav BoostDeck uses, are looked up at run time, so a framework without them still loads the plugin.
@@ -56,7 +56,9 @@ const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // Picture 
 const unsigned kStyleAction = 35u, kStyles = 5u, kFadeStyle = 3u, kOff = 4u;   // Arrival list 35..39: drive, reverse,
                                                                                   // swing, fade, off
 const unsigned kPictureRadio = 80u, kStyleRadio = 85u;          // the lists' raBoolModels
-const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style>", written when a choice is made
+const unsigned kEdgeAction = 50u, kEdgeRadio = 90u;             // Left fade list 50, 51: off, on
+const unsigned kOverlayModel = 69u, kOverlay = 56015u, kBlank = 56014u;
+const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style> edge=<0|1>", written on a choice
 const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrivals, above its own id
 
 // A component property at run time (1 enabled, 2 selectable, 3 visible), resolved on first use. Returns false and does
@@ -111,6 +113,7 @@ class ExhaustFlap : public bmw::PluginApp {
     bool pulseOn_;
     unsigned car_;         // the picked picture, 0 = the default
     unsigned style_;       // the picked arrival style
+    unsigned edge_;        // Left fade on
     bool arriving_;        // the car is still arriving; the accent waits for it
     unsigned arriveAt_;
     bool resting_;         // the page was left: the car stands at the arrival's first frame
@@ -202,21 +205,26 @@ class ExhaustFlap : public bmw::PluginApp {
         car_ = keyValue(line, "car=", 0u, 0u, kMaxCars - 1u);
         if (car_ >= pictures_) car_ = 0u;
         style_ = keyValue(line, "arrival=", defaultStyle_, 0u, kOff);
+        edge_ = keyValue(line, "edge=", 0u, 0u, 1u);
     }
     void saveSettings() {
         FILE* f = fopen(kSettingsFile, "w");
-        if (f) { fprintf(f, "car=%u arrival=%u\n", car_, style_); fclose(f); }
+        if (f) { fprintf(f, "car=%u arrival=%u edge=%u\n", car_, style_, edge_); fclose(f); }
     }
     void radios() {   // the lists' marks
         for (unsigned i = 0; i < pictures_ && pictures_ > 1u; ++i) updateModel(kPictureRadio + i, i == car_);
-        if (EXHAUST_FLAP_ARRIVAL)
+        if (EXHAUST_FLAP_ARRIVAL) {   // Classic has neither the Arrival nor the Left fade list
             for (unsigned s = 0; s < kStyles; ++s) updateModel(kStyleRadio + s, s == style_);
+            for (unsigned e = 0; e < 2u; ++e) updateModel(kEdgeRadio + e, e == edge_);
+            updateModel(kOverlayModel, bmw::ImageID(edge_ ? kOverlay : kBlank));
+        }
     }
     // A choice is made on the list page, and the combined action brings the flap page back: show the choice from the
     // start there (the arrival, or the still picture and the accent fading in).
     void picked() { saveSettings(); radios(); rest(); }
     template <unsigned N> bool onCar(const bmw::Parcel&) { if (N < pictures_) { car_ = N; picked(); } return true; }
     template <unsigned S> bool onStyle(const bmw::Parcel&) { style_ = S; picked(); return true; }
+    template <unsigned E> bool onEdge(const bmw::Parcel&) { edge_ = E; picked(); return true; }
     void rest() {   // the page is gone: the car back to the start of its arrival, no accent
         ++anim_;   // ends a fade still running
         nRuns_ = run_ = frame_ = 0;
@@ -363,7 +371,7 @@ public:
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
           frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pictures_(1), defaultStyle_(0), pulseOn_(true),
-          car_(0), style_(0), arriving_(false), arriveAt_(0), resting_(true) {
+          car_(0), style_(0), edge_(0), arriving_(false), arriveAt_(0), resting_(true) {
         styleMask_[0] = styleMask_[1] = styleMask_[2] = styleMask_[3] = 0u;
     }
     virtual ~ExhaustFlap() { stopWorker(); }
@@ -395,6 +403,10 @@ public:
         addHandler(kStyleAction + 3u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onStyle<4u> >;
         addHandler(kStyleAction + 4u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onEdge<0u> >;
+        addHandler(kEdgeAction, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onEdge<1u> >;
+        addHandler(kEdgeAction + 1u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onFocus>;
         addHandler(kPage, 1u, action);   // HMI event 1: focus of the page, payload bool
         current_ = holdMode();
