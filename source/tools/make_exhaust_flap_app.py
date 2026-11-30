@@ -106,33 +106,38 @@ STATES = {56310: ("closed", "CLOSED", BLUE, 0), 56311: ("open", "OPEN", ORANGE, 
           56312: ("auto", "AUTO", WHITE, 50), 56313: ("unknown", "", DIM, 50)}
 
 
-def glyph(progress, word, word_rgb, caption, font, small, wave_rgb=ORANGE, closed_fill=None, ring_rgb=(215, 215, 220)):
-    """BMW's M Sound Control pictogram, redrawn: sound arcs on the left, the tailpipe opening as a double ring, the pipe
-    body running to the right. progress 0..1 fades the three arcs in from the pipe outward (0 = none, 1 = all three);
-    closed_fill fills the opening (the flap shuts the pipe)."""
+def glyph(progress, word, word_rgb, caption, font, small, line_rgb=(222, 222, 226)):
+    """Twin tailpipes seen from behind (the exhaust-valve button pictogram): two double-ring openings under a swept
+    housing line, white line art, tilted a little. progress 0..1 colours the openings: 0 blue discs (closed),
+    0.5 dark (auto, the line art alone), 1 orange discs (open); in between the colour fades through dark."""
     scale = 4
+    W2, H2 = 300 * scale, 200 * scale
+    layer = Image.new("RGBA", (W2, H2))
+    draw = ImageDraw.Draw(layer)
+    w = 7 * scale
+    tips = ((98 * scale, 112 * scale), (190 * scale, 112 * scale))
+    R, r = 40 * scale, 27 * scale
+    # opening colour from progress
+    if progress < 0.5:
+        t = progress / 0.5
+        fill = tuple(int(BLUE[i] * (1 - t) + 14 * t) for i in range(3))
+    else:
+        t = (progress - 0.5) / 0.5
+        fill = tuple(int(14 * (1 - t) + ORANGE[i] * t) for i in range(3))
+    # the housing: a short diagonal on the left, the top edge, and a sweep down around the right tip
+    hx, hy = tips[1]
+    draw.line(((40 * scale, 150 * scale), (58 * scale, 62 * scale)), fill=(*line_rgb, 255), width=w)
+    draw.line(((58 * scale, 62 * scale), (hx, 62 * scale)), fill=(*line_rgb, 255), width=w)
+    draw.arc((hx - 50 * scale, hy - 50 * scale, hx + 50 * scale, hy + 50 * scale), start=-90, end=60,
+             fill=(*line_rgb, 255), width=w)
+    for cx, cy in tips:
+        draw.ellipse((cx - R, cy - R, cx + R, cy + R), fill=(10, 10, 12, 255), outline=(*line_rgb, 255), width=w)
+        ox, oy = 3 * scale, 3 * scale   # the inner wall sits a little off-centre: perspective
+        draw.ellipse((cx - r + ox, cy - r + oy, cx + r + ox, cy + r + oy), fill=(*fill, 255),
+                     outline=(*line_rgb, 255), width=5 * scale)
+    layer = layer.rotate(10, resample=Image.BICUBIC, expand=False)
     img = Image.new("RGBA", (GW * scale, GH * scale))
-    draw = ImageDraw.Draw(img)
-    cx, cy = 150 * scale, 92 * scale          # centre of the opening
-    rx, ry = 20 * scale, 44 * scale           # the opening in perspective
-    w = 6 * scale
-    # pipe body: a slightly slanted tube from the opening to the right, dark fill, light edges
-    body = [(cx, cy - ry), (cx + 120 * scale, cy - ry + 12 * scale), (cx + 120 * scale, cy + ry - 4 * scale), (cx, cy + ry)]
-    draw.polygon(body, fill=(28, 28, 32, 255))
-    draw.line(body[0:2], fill=(*ring_rgb, 255), width=w)
-    draw.line(body[2:4], fill=(*ring_rgb, 255), width=w)
-    draw.line((body[1], body[2]), fill=(*ring_rgb, 255), width=w)
-    # the opening: outer ring, inner ring (double-wall tip); filled when closed
-    draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(*closed_fill, 255) if closed_fill else (12, 12, 14, 255),
-                 outline=(*ring_rgb, 255), width=w)
-    draw.ellipse((cx - rx * 0.62, cy - ry * 0.66, cx + rx * 0.62, cy + ry * 0.66),
-                 outline=(*ring_rgb, 255) if not closed_fill else (*closed_fill, 255), width=4 * scale)
-    # sound arcs, fading in from the pipe outward
-    for k in range(3):
-        alpha = max(0.0, min(1.0, (progress - k / 3.0) * 3.0))
-        if alpha <= 0: continue
-        r = (46 + k * 20) * scale
-        draw.arc((cx - r, cy - r, cx + r, cy + r), start=150, end=210, fill=(*wave_rgb, int(255 * alpha)), width=w)
+    img.alpha_composite(layer, (20 * scale, -14 * scale))
     img = img.resize((GW, GH), Image.LANCZOS)
     draw = ImageDraw.Draw(img)
     if word:
@@ -237,15 +242,13 @@ def main():
             captions = {"closed": "held until Auto  \u00b7  hands back above 4000 rpm", "open": "held until Auto",
                         "auto": "the DME decides", "unknown": "reading the flap state"}
             images = {
-                56310: glyph(0.0, "CLOSED", BLUE, captions["closed"], word_font, small, closed_fill=BLUE),
-                56311: glyph(1.0, "OPEN", ORANGE, captions["open"], word_font, small, wave_rgb=ORANGE),
-                56312: glyph(0.34, "AUTO", WHITE, captions["auto"], word_font, small, wave_rgb=(170, 170, 176)),
-                56313: glyph(0.0, "", DIM, captions["unknown"], word_font, small, ring_rgb=DIM),
+                56310: glyph(0.0, "CLOSED", BLUE, captions["closed"], word_font, small),
+                56311: glyph(1.0, "OPEN", ORANGE, captions["open"], word_font, small),
+                56312: glyph(0.5, "AUTO", WHITE, captions["auto"], word_font, small),
+                56313: glyph(0.5, "", DIM, captions["unknown"], word_font, small, line_rgb=DIM),
             }
-            for i in range(10):   # 56320 closed ... 56329 open: the arcs come in, the opening clears; no word meanwhile
-                p = i / 9.0
-                fill = tuple(int(c) for c in BLUE) if p < 0.34 else None
-                images[56320 + i] = glyph(p, "", WHITE, "", word_font, small, wave_rgb=WHITE, closed_fill=fill)
+            for i in range(10):   # 56320 closed (blue) ... 56324/5 dark ... 56329 open (orange); no word meanwhile
+                images[56320 + i] = glyph(i / 9.0, "", WHITE, "", word_font, small)
         images[56014] = Image.new("RGBA", (1, 1))
         for identifier, image in sorted(images.items()):
             buffer = BytesIO()
