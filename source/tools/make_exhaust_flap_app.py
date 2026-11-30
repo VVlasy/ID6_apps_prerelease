@@ -541,12 +541,21 @@ def main():
     parser.add_argument("--images", type=Path, required=True, help="output path for ExhaustFlap_ALL_Images.zip")
     parser.add_argument("--font", default="DejaVuSans-Bold.ttf")
     parser.add_argument("--layout", choices=("rear", "idrive", "glyph", "tiles2", "tiles3"), default="rear")
+    parser.add_argument("--name", default=None, help="plugin name and folder (default ExhaustFlap)")
+    parser.add_argument("--title", default=None, help="entry text in My Vehicle (default Exhaust Flap)")
+    parser.add_argument("--connector", type=int, default=None, help="Etch connector id, unique on the unit (default 121)")
+    parser.add_argument("--weight", type=int, default=None, help="applicationWeight (default 212)")
     parser.add_argument("--paint", default="104,108,116", help="rear layout placeholder paint, r,g,b")
     parser.add_argument("--tips", default=None, help="with --car: tailpipe centres and radii in the supplied image, "
                         "normalised 0..1 as x,y,r;x,y,r;... (r relative to the image width)")
     parser.add_argument("--car", type=Path, default=None, help="RGBA PNG of the car render (ideally the head unit's own); a drawn placeholder otherwise")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
     args = parser.parse_args()
+    global NAME, TITLE, CONNECTOR, WEIGHT
+    NAME = args.name or NAME
+    TITLE = args.title or TITLE
+    CONNECTOR = args.connector or CONNECTOR
+    WEIGHT = args.weight or WEIGHT
     if args.layout == "idrive":
         return build_idrive(args)
     if args.layout == "rear":

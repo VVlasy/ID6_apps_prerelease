@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <pluginApps>
-  <pluginApp applicationType="VehicleInformation" applicationWeight="212" text="Exhaust Flap">
+  <pluginApp applicationType="VehicleInformation" applicationWeight="202" text="Exhaust Flap 2">
     <entryButton id="1" action="10">
       <properties>
         <property id="22" value="true" />
@@ -23,7 +23,7 @@
       <imageIdModel id="68" imageId="56510" />
     </models>
     <hmiStates>
-      <hmiState id="100" text="Exhaust Flap">
+      <hmiState id="100" text="Exhaust Flap 2">
         <components>
           <image id="230" model="66">
             <properties>
