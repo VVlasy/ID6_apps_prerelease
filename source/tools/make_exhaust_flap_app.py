@@ -26,10 +26,11 @@ TILES = {56200: ("OPEN", False), 56201: ("OPEN", True), 56202: ("AUTO", False), 
          56204: ("CLOSED", False), 56205: ("CLOSED", True)}
 
 
-def png_bytes(image):
-    """RGBA PNG with at most 256 distinct colours: the same format upstream ships, about half the bytes."""
+def png_bytes(image, full=False):
+    """RGBA PNG with at most 256 distinct colours: the same format upstream ships, about half the bytes.
+    full=True keeps every colour (photographic images band otherwise)."""
     image = image.convert("RGBA")
-    if image.width * image.height > 1:
+    if not full and image.width * image.height > 1:
         image = image.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).convert("RGBA")
     buffer = BytesIO()
     image.save(buffer, format="PNG", optimize=True)
@@ -425,47 +426,50 @@ def supplied_car(path, tips_text):
     canvas.alpha_composite(car.resize((w, h), Image.LANCZOS), (ox, oy))
     tips = []
     for part in tips_text.split(";"):
-        x, y, r = (float(v) for v in part.split(","))
-        tips.append((ox + x * w, oy + y * h, r * w))
+        v = [float(t) for t in part.split(",")]
+        rx = v[2]; ry = v[3] if len(v) > 3 else v[2] * 0.9
+        tips.append((ox + v[0] * w, oy + v[1] * h, rx * w, ry * w))
     return canvas, tuple(tips)
 
 
 def overlay_box(tips):
-    m = max(r for _, _, r in tips) * 3.2
-    x0 = int(max(0, min(x for x, _, _ in tips) - m)); x1 = int(min(RW, max(x for x, _, _ in tips) + m))
-    y0 = int(max(0, min(y for _, y, _ in tips) - m)); return (x0, y0, x1, RH)
+    m = max(max(rx, ry) for _, _, rx, ry in tips) * 3.2
+    x0 = int(max(0, min(t[0] for t in tips) - m)); x1 = int(min(RW, max(t[0] for t in tips) + m))
+    y0 = int(max(0, min(t[1] for t in tips) - m)); y1 = int(min(RH, max(t[1] for t in tips) + m * 1.4))
+    return (x0, y0, x1, y1)
 
 
 def accent(tips, box, kind, a, pulse=1.0, scale=4):
     """The transparent strip over the tailpipes. kind open/closed, a 0..1 the fade, pulse the breathing factor."""
     S = scale
     x0, y0, x1, y1 = box
-    W, H = (x1 - x0) * S, (y1 - y0) * S
+    W, H = int((x1 - x0) * S), int((y1 - y0) * S)
     out = Image.new("RGBA", (W, H))
     if a <= 0:
         return out.resize((x1 - x0, y1 - y0))
     bloom = Image.new("RGBA", (W, H)); bd = ImageDraw.Draw(bloom)
     core = Image.new("RGBA", (W, H)); cd = ImageDraw.Draw(core)
-    for tx, ty, r in tips:
+    for tx, ty, rx, ry in tips:
         cx, cy = (tx - x0) * S, (ty - y0) * S
-        R = r * S
-        ri = R * 0.74
+        X, Y = rx * S, ry * S                    # the tip's outline (half-width, half-height)
+        ix, iy = X * 0.76, Y * 0.76              # its bore
         if kind == "open":
             g = a * pulse
-            bd.ellipse((cx - R * 2.0, cy - R * 1.6, cx + R * 2.0, cy + R * 1.8), fill=(*OPEN_BLOOM, int(150 * g)))
-            fy = (RH - 6 - y0) * S                                           # light on the ground under the tip
-            bd.ellipse((cx - R * 1.8, fy - R * 0.35, cx + R * 1.8, fy + R * 0.35), fill=(*OPEN_BLOOM, int(110 * g)))
+            bd.ellipse((cx - X * 2.0, cy - Y * 1.7, cx + X * 2.0, cy + Y * 1.8), fill=(*OPEN_BLOOM, int(150 * g)))
+            fy = min((y1 - y0) * S - Y * 0.5, cy + Y * 2.6)     # light on the ground under the tip
+            bd.ellipse((cx - X * 1.8, fy - Y * 0.3, cx + X * 1.8, fy + Y * 0.3), fill=(*OPEN_BLOOM, int(110 * g)))
             steps = 14
             for i in range(steps, 0, -1):                                    # the bore: hot core, red-orange edge
                 t = i / steps
                 col = tuple(int(OPEN_CORE[c] * (1 - t) + OPEN_EDGE[c] * t) for c in range(3))
-                cd.ellipse((cx - ri * t, cy - ri * 0.92 * t, cx + ri * t, cy + ri * 0.96 * t), fill=(*col, int(255 * g)))
+                cd.ellipse((cx - ix * t, cy - iy * t, cx + ix * t, cy + iy * t), fill=(*col, int(255 * g)))
         else:
             g = a
-            bd.ellipse((cx - R * 1.7, cy - R * 1.4, cx + R * 1.7, cy + R * 1.5), fill=(*CLOSED_BLOOM, int(95 * g)))
-            cd.ellipse((cx - ri, cy - ri * 0.92, cx + ri, cy + ri * 0.96), fill=(*CLOSED_CORE, int(220 * g)))
-            cd.ellipse((cx - ri, cy - ri * 0.92, cx + ri, cy + ri * 0.96), outline=(*CLOSED_RIM, int(255 * g)), width=int(2.2 * S))
-    out.alpha_composite(bloom.filter(ImageFilter.GaussianBlur(9 * S)))
+            bd.ellipse((cx - X * 1.7, cy - Y * 1.45, cx + X * 1.7, cy + Y * 1.5), fill=(*CLOSED_BLOOM, int(95 * g)))
+            cd.ellipse((cx - ix, cy - iy, cx + ix, cy + iy), fill=(*CLOSED_CORE, int(220 * g)))
+            cd.ellipse((cx - ix, cy - iy, cx + ix, cy + iy), outline=(*CLOSED_RIM, int(255 * g)), width=max(2, int(0.13 * X)))
+    blur = max(4, int(0.55 * max(max(rx, ry) for _, _, rx, ry in tips) * S))
+    out.alpha_composite(bloom.filter(ImageFilter.GaussianBlur(blur)))
     out.alpha_composite(core)
     return out.resize((x1 - x0, y1 - y0), Image.LANCZOS)
 
@@ -487,7 +491,7 @@ def build_rear(args):
         car, tips = supplied_car(args.car, args.tips)
     else:
         car = rear_car(tuple(int(v) for v in args.paint.split(",")))
-        tips = tuple((x * RW / BW, y * RH / BH, r * RW / BW) for x, y, r in REAR_TIPS)
+        tips = tuple((x * RW / BW, y * RH / BH, r * RW / BW, r * 0.9 * RW / BW) for x, y, r in REAR_TIPS)
     box = overlay_box(tips)
     CX, CY = 570, 36                                                         # where the car sits on the page
     LX = 40                                                                  # left column, as on the HMI's own pages
@@ -543,7 +547,7 @@ def build_rear(args):
         images[56531 + i] = accent(tips, box, "open", 1.0, pulse=0.72 + 0.28 * math.cos(math.pi * i / (PULSE - 1)))
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
         for identifier, image in sorted(images.items()):
-            archive.writestr(f"{identifier}.png", png_bytes(image))
+            archive.writestr(f"{identifier}.png", png_bytes(image, full=(identifier == 56500 and bool(args.car))))
     print("wrote", args.manifests / f"{NAME}.xml", args.images, "(%d images, accent strip %s)" % (len(images), box))
 
 def main():
