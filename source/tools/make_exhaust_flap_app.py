@@ -157,13 +157,168 @@ def position(node, x, y, w, h, artwork=False):
         ET.SubElement(props, "property", id="3", value="true")
 
 
+
+# ---------------------------------------------------------------- the iDrive 6 mode-page composition (eDRIVE mode page)
+# Left: a coloured title, two grey description lines, the buttons. Right: the car arriving with a dolly zoom and fade
+# (12 frames at 80 ms, as the real page does it), then an accent bar under it in the state's colour (6 frames).
+TITLE_BLUE = (86, 146, 222)         # the mode page's title colour, sampled from a recording
+CAR_W, CAR_H = 650, 400             # the car image area (layout units)
+ACCENT_OPEN, ACCENT_CLOSED = (222, 70, 44), (40, 112, 204)
+IDRIVE_DESC = {
+    "open":    ("Exhaust flap held open.", "Full sound at every load."),
+    "closed":  ("Exhaust flap held closed.", "Quiet until 4000 rpm, then handed back."),
+    "auto":    ("Engine control decides.", "The flap follows load and drive mode."),
+    "unknown": ("Reading the flap state.", ""),
+}
+
+
+def placeholder_car(scale=4):
+    """A rear three-quarter coupe silhouette in dark greys. A stand-in until the head unit's own render is supplied."""
+    w, h = 560 * scale, 300 * scale
+    img = Image.new("RGBA", (w, h))
+    d = ImageDraw.Draw(img)
+    s = scale
+    body = [(40*s, 215*s), (60*s, 150*s), (110*s, 120*s), (190*s, 78*s), (300*s, 60*s), (400*s, 66*s), (470*s, 92*s),
+            (520*s, 140*s), (535*s, 180*s), (530*s, 225*s), (500*s, 240*s), (120*s, 250*s), (60*s, 240*s)]
+    d.polygon(body, fill=(44, 46, 52, 255))
+    glass = [(130*s, 125*s), (200*s, 86*s), (300*s, 70*s), (395*s, 76*s), (450*s, 100*s), (440*s, 118*s), (300*s, 108*s), (170*s, 132*s)]
+    d.polygon(glass, fill=(20, 22, 26, 255))
+    d.line([(60*s, 150*s), (110*s, 120*s), (190*s, 78*s), (300*s, 60*s), (400*s, 66*s), (470*s, 92*s)], fill=(120, 122, 130, 255), width=3*s)
+    d.line([(60*s, 200*s), (380*s, 196*s), (520*s, 188*s)], fill=(70, 72, 80, 255), width=2*s)           # character line
+    for cx, cy, rx, ry in ((150*s, 240*s, 52*s, 50*s), (455*s, 232*s, 44*s, 42*s)):
+        d.ellipse((cx-rx, cy-ry, cx+rx, cy+ry), fill=(16, 16, 18, 255))
+        d.ellipse((cx-rx*0.62, cy-ry*0.62, cx+rx*0.62, cy+ry*0.62), fill=(90, 92, 98, 255))
+        d.ellipse((cx-rx*0.2, cy-ry*0.2, cx+rx*0.2, cy+ry*0.2), fill=(40, 40, 44, 255))
+    d.rectangle((62*s, 186*s, 150*s, 198*s), fill=(190, 30, 36, 255))                                    # rear lights
+    d.rectangle((405*s, 184*s, 470*s, 194*s), fill=(190, 30, 36, 255))
+    for cx in (84*s, 112*s, 150*s, 178*s):                                                              # quad tips
+        d.ellipse((cx-9*s, 236*s-9*s, cx+9*s, 236*s+9*s), fill=(28, 28, 30, 255), outline=(150, 152, 158, 255), width=2*s)
+    d.text((300*s, 275*s), "placeholder render", fill=(70, 70, 76, 255), anchor="mm")
+    return img.resize((560, 300), Image.LANCZOS)
+
+
+def load_car(path):
+    if path is None:
+        return placeholder_car()
+    car = Image.open(path).convert("RGBA")
+    car = car.crop(car.getbbox())
+    k = min(560 / car.width, 300 / car.height)
+    return car.resize((max(1, int(car.width * k)), max(1, int(car.height * k))), Image.LANCZOS)
+
+
+def car_frame(car, t=1.0, alpha=1.0, accent=None, accent_alpha=1.0, dim=False):
+    """The car image area. t 0..1: dolly zoom from small and far (top right) to its place; accent: bar colour or None."""
+    img = Image.new("RGBA", (CAR_W, CAR_H))
+    scale = 0.55 + 0.45 * t
+    cw, ch = max(1, int(car.width * scale)), max(1, int(car.height * scale))
+    final_x, final_y = CAR_W - car.width - 30, 40
+    far_x, far_y = CAR_W - int(car.width * 0.55) - 10, 20
+    x = int(far_x + (final_x - far_x) * t); y = int(far_y + (final_y - far_y) * t)
+    layer = car.resize((cw, ch), Image.LANCZOS)
+    if dim or alpha < 1.0:
+        a = layer.split()[3].point(lambda v: int(v * (0.45 if dim else alpha)))
+        layer.putalpha(a)
+    img.alpha_composite(layer, (x, y))
+    if accent and accent_alpha > 0:
+        bx, by = final_x + 10, final_y + car.height - 6     # under the near side of the car
+        bar = Image.new("RGBA", (CAR_W, CAR_H))
+        bd = ImageDraw.Draw(bar)
+        bd.polygon([(bx, by + 14), (bx + 150, by + 14), (bx + 165, by), (bx + 15, by)], fill=(*accent, int(255 * accent_alpha)))
+        bd.line([(bx + 15, by), (bx + 165, by)], fill=(255, 255, 255, int(120 * accent_alpha)), width=2)
+        img.alpha_composite(bar)
+    return img
+
+
+def title_image(text, rgb, font):
+    img = Image.new("RGBA", (460, 64))
+    ImageDraw.Draw(img).text((4, 32), text, font=font, anchor="lm", fill=(*rgb, 255))
+    return img
+
+
+def build_idrive(args):
+    manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()
+    manifest.find("name").text = NAME
+    manifest.find("file").text = "{pluginDir}/" + NAME
+    manifest.find("config/dependencies/pluginAppConnector/id").text = str(CONNECTOR)
+    params = manifest.find("config/parameters")
+    params.find("DescFile").text = "{pluginDir}/%s.xml" % NAME
+    params.find("ImageDBFile").text = "{pluginDir}/%s_ALL_Images.zip" % NAME
+    ET.indent(manifest, space="  ")
+    ET.ElementTree(manifest).write(args.manifests / f"{NAME}.manifest", encoding="utf-8", xml_declaration=True)
+
+    doc = ET.Element("pluginApps")
+    app = ET.SubElement(doc, "pluginApp", applicationType="VehicleInformation", applicationWeight=str(WEIGHT), text=TITLE)
+    entry = ET.SubElement(app, "entryButton", id="1", action="10")
+    entry_props = ET.SubElement(entry, "properties")
+    ET.SubElement(entry_props, "property", id="22", value="true")
+    ET.SubElement(entry_props, "property", id="23", value="2")
+    actions = ET.SubElement(app, "actions")
+    ET.SubElement(actions, "hmiAction", id="10", target="100")
+    for action in (25, 26):
+        ET.SubElement(actions, "raAction", id=str(action))
+    models = ET.SubElement(app, "models")
+    for model in (51, 52, 53, 54):
+        ET.SubElement(models, "raDataModel", id=str(model), modelType="Richtext")
+    for model, image in ((65, 56014), (66, 56343), (67, 56350)):
+        ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
+    states = ET.SubElement(app, "hmiStates")
+    page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
+    group = ET.SubElement(page, "components")
+    position(ET.SubElement(group, "image", id="230", model="66"), 130, 56, 460, 64, artwork=True)       # the state title
+    position(ET.SubElement(group, "label", id="322", model="53"), 130, 128, 470, 36)                      # description
+    position(ET.SubElement(group, "label", id="323", model="54"), 130, 164, 470, 36)
+    for index, (y, action, text) in enumerate(((236, 26, "Open"), (296, 25, "Auto"))):
+        button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text=text)
+        if index == 0: button.set("model", "52")
+        position(button, 130, y, 440, 52)
+        ET.SubElement(button.find("properties"), "property", id="22", value="true")
+    position(ET.SubElement(group, "label", id="321", model="51"), 130, 400, 1000, 40)                     # the worker's answer
+    position(ET.SubElement(group, "image", id="231", model="67"), 600, 20, CAR_W, CAR_H, artwork=True)    # the car
+    ET.indent(doc, space="  ")
+    ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
+
+    try:
+        title_font = ImageFont.truetype(args.font.replace("-Bold", ""), 46)
+    except OSError:
+        title_font = ImageFont.load_default(size=46)
+    car = load_car(args.car)
+    images = {56014: Image.new("RGBA", (1, 1)), 56350: Image.new("RGBA", (CAR_W, CAR_H))}
+    images[56340] = title_image("Open", TITLE_BLUE, title_font)
+    images[56341] = title_image("Closed", TITLE_BLUE, title_font)
+    images[56342] = title_image("Auto", TITLE_BLUE, title_font)
+    images[56343] = title_image("", TITLE_BLUE, title_font)
+    for i in range(12):                                  # 56351..56362 the arrival: dolly zoom with fade, eased
+        t = i / 11.0
+        e = t * t * (3 - 2 * t)
+        images[56351 + i] = car_frame(car, t=e, alpha=min(1.0, 0.15 + e * 1.1))
+    images[56370] = car_frame(car)                       # auto: the car alone
+    images[56371] = car_frame(car, accent=ACCENT_OPEN)
+    images[56372] = car_frame(car, accent=ACCENT_CLOSED)
+    images[56373] = car_frame(car, dim=True)             # unknown
+    for i in range(6):                                   # 56380..56385 open accent fades in; 56386..56391 closed
+        a = (i + 1) / 6.0
+        images[56380 + i] = car_frame(car, accent=ACCENT_OPEN, accent_alpha=a)
+        images[56386 + i] = car_frame(car, accent=ACCENT_CLOSED, accent_alpha=a)
+    with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
+        for identifier, image in sorted(images.items()):
+            buffer = BytesIO()
+            if image.width > 64:
+                image.convert("RGBA").quantize(colors=255, method=Image.Quantize.FASTOCTREE).save(buffer, format="PNG", optimize=True)
+            else:
+                image.save(buffer, format="PNG", optimize=True)
+            archive.writestr(f"{identifier}.png", buffer.getvalue())
+    print("wrote", args.manifests / f"{NAME}.manifest", args.manifests / f"{NAME}.xml", args.images, "(%d images)" % len(images))
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifests", type=Path, default=Path(__file__).resolve().parents[1] / "native" / "manifests")
     parser.add_argument("--images", type=Path, required=True, help="output path for ExhaustFlap_ALL_Images.zip")
     parser.add_argument("--font", default="DejaVuSans-Bold.ttf")
-    parser.add_argument("--layout", choices=("glyph", "tiles2", "tiles3"), default="glyph")
+    parser.add_argument("--layout", choices=("idrive", "glyph", "tiles2", "tiles3"), default="idrive")
+    parser.add_argument("--car", type=Path, default=None, help="RGBA PNG of the car render (ideally the head unit's own); a drawn placeholder otherwise")
     args = parser.parse_args()
+    if args.layout == "idrive":
+        return build_idrive(args)
     args.tiles = {"tiles3": 3, "tiles2": 2, "glyph": 0}[args.layout]
 
     manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()
