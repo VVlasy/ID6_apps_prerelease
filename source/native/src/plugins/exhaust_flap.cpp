@@ -4,15 +4,15 @@
 // of a camera swinging in, with fade) played when the page comes up; then the accent fades in over the tailpipes: the bores glow warm and breathe while the flap is
 // held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. A change fades the old accent out
 // first. Pace and switches from animation.txt next to the plugin. The buttons drive the same worker as MHD+ Suite's flap
-// page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out.
+// page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out. With
+// the ignition off (the DME does not answer a read) both buttons are greyed out and the bottom line says "Turn on ignition".
 // OPTION menu: "Picture", "Arrival" and "Left fade" open radio lists (BMW's radiobutton); the choices are kept in
 // settings.txt next to the plugin. Left fade switches a black-to-clear overlay over the picture's left part. Picture n's image, accents and arrivals sit 100 * n image ids above picture 0's; its arrival in style s
 // (0 drive in, 1 reverse in, 2 swing in, 3 fade in) at +40 + 12 s. A picture without the chosen style fades in.
 // Framework use is limited to calls the other iDriveDeck plugins already make; setProperty and Parcel(bool), which only
 // the entrynav BoostDeck uses, are looked up at run time, so a framework without them still loads the plugin.
-// The same source builds Exhaust Flap Classic: -DEXHAUST_FLAP_APP='"ExhaustFlapClassic"' -DEXHAUST_FLAP_ARRIVAL=0, the
-// page with the still car and no arrival. Everything but pluginAppInfo has internal linkage, so the two libraries in one
-// HMI process cannot bind to each other's code.
+// -DEXHAUST_FLAP_ARRIVAL=0 builds the page without arrivals (the former Exhaust Flap Classic; no longer shipped).
+// Everything but pluginAppInfo has internal linkage, so it cannot bind to another plugin's code in the HMI process.
 #ifndef EXHAUST_FLAP_APP
 #define EXHAUST_FLAP_APP "ExhaustFlap"
 #endif
@@ -43,7 +43,14 @@ const char kAnimFile[] = EXHAUST_FLAP_DIR "/animation.txt";
 const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the worker's hold
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
 const unsigned kPage = 100u;
-const unsigned kAutoButton = 216u;
+const unsigned kToggleButton = 215u, kAutoButton = 216u;
+// Ignition: the page asks the DME a read (the worker's --read, 22 60FD, nothing is sent to the flap) when it is shown and
+// then every few seconds while it stays shown. No DME reply means the ignition is off: both buttons are greyed out and
+// the bottom line says so. The OPTION menu (picture, arrival, left fade) stays usable; it does not touch the car.
+enum { kIgnUnknown = 0, kIgnOn = 1, kIgnOff = 2 };
+const unsigned kProbe = 9u;                                  // requested_ while the worker runs a probe, not a flap mode
+const unsigned kProbeOnMs = 10000u, kProbeOffMs = 4000u;     // probe again after this long, ignition on / off
+const char kTurnOn[] = "Turn on ignition";
 const unsigned kRestMs = 1500u;        // away this long, the page counts as left: the next focus plays the arrival again
 const unsigned kBeatMs = 2000u;
 // image ids (ExhaustFlap_ALL_Images.zip)
@@ -56,7 +63,8 @@ const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // Picture 
 const unsigned kStyleAction = 35u, kStyles = 5u, kFadeStyle = 3u, kOff = 4u;   // Arrival list 35..39: drive, reverse,
                                                                                   // swing, fade, off
 const unsigned kPictureRadio = 80u, kStyleRadio = 85u;          // the lists' raBoolModels
-const unsigned kEdgeAction = 50u, kEdgeRadio = 90u;             // Left fade list 50, 51: off, on
+const unsigned kEdgeAction = 1300u, kEdgeRadio = 90u;           // Left fade list 1300, 1301: off, on (FADE_ACTION; no
+                                                                // action may share an id with a model: v0723..v0725)
 const unsigned kOverlayModel = 69u, kOverlay = 56015u, kBlank = 56014u;
 const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style> edge=<0|1>", written on a choice
 const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrivals, above its own id
@@ -118,6 +126,11 @@ class ExhaustFlap : public bmw::PluginApp {
     bool arriving_;        // the car is still arriving; the accent waits for it
     unsigned arriveAt_;
     bool resting_;         // the page was left: the car stands at the arrival's first frame
+    unsigned ignition_;    // kIgnUnknown until the first probe answers
+    unsigned sinceProbe_;  // ms since the last probe started, counted in heartbeats
+    unsigned pending_;     // a press made while a probe ran: mode + 1, started when the probe ends
+    bool turnOnShown_;     // the bottom line shows kTurnOn
+    unsigned clearTag_;    // the pending clear of a result line; a newer press or result replaces it (probes do not)
 
     static unsigned keyValue(const char* line, const char* key, unsigned fallback, unsigned lo, unsigned hi) {
         const char* at = strstr(line, key);
@@ -150,7 +163,14 @@ class ExhaustFlap : public bmw::PluginApp {
         fclose(f);
         return mode;
     }
-    void status(const char* value) { updateModel(51u, bmw::BasicString<char>(value)); }
+    void status(const char* value) { updateModel(51u, bmw::BasicString<char>(value)); turnOnShown_ = false; }
+    void setIgnition(unsigned value) {
+        if (value == ignition_) return;
+        ignition_ = value;
+        buttons();
+        if (value == kIgnOff) { status(kTurnOn); turnOnShown_ = true; }
+        else if (turnOnShown_) status("");
+    }
     void describe() {
         const char* line1 = current_ == kOpen ? "Flap held open." :
                             current_ == kClosed ? "Flap held closed." :
@@ -164,12 +184,28 @@ class ExhaustFlap : public bmw::PluginApp {
         // Two leading spaces: the HMI draws a button's text flush with its focus box, so the box starts 20 units left of
         // the text column (the generator's BUTTON_INSET) and the text keeps clear of its edge.
         updateModel(52u, bmw::BasicString<char>(current_ == kOpen ? "  Close" : "  Open"));
-        autoButton();
+        buttons();
+    }
+    // Ignition off: both buttons greyed out and not selectable. Otherwise the toggle is usable and Auto follows auto_off.
+    void buttons() {
+        const bool off = ignition_ == kIgnOff;
+        setBoolProperty(this, kToggleButton, 1u, !off);
+        setBoolProperty(this, kToggleButton, 2u, !off);
+        if (off) {
+            setBoolProperty(this, kAutoButton, 1u, false);
+            setBoolProperty(this, kAutoButton, 2u, false);
+            setBoolProperty(this, kAutoButton, 3u, true);
+        } else autoButton();
     }
     // In Auto the Auto button has nothing to do: greyed out (auto_off=1) or hidden (auto_off=2). Set on every state
     // change and before the page is first shown, as BoostDeck sets its gauges' visibility in onInit.
     void autoButton() {
-        if (!autoOff_) return;
+        if (!autoOff_) {   // leave it usable (it may have been greyed out while the ignition was off)
+            setBoolProperty(this, kAutoButton, 1u, true);
+            setBoolProperty(this, kAutoButton, 2u, true);
+            setBoolProperty(this, kAutoButton, 3u, true);
+            return;
+        }
         const bool inAuto = current_ == kAuto;
         if (autoOff_ == 1u) {
             setBoolProperty(this, kAutoButton, 1u, !inAuto);
@@ -319,27 +355,50 @@ class ExhaustFlap : public bmw::PluginApp {
         reap();
         if (child_ > 0) kill(child_, SIGTERM);
     }
-    bool start(unsigned mode) {
-        reap();
-        if (busy()) return true;   // one request at a time; the worker returns in well under a second
+    bool runWorker(const char* const* args) {   // the worker with its stdout on a pipe; false when it cannot start
         ++generation_;
         int channel[2];
-        if (pipe(channel) < 0) { status("Could not start the flap request"); return true; }
-        const char argument[] = {static_cast<char>('0' + mode), 0};
-        const DiagnosticGateway gateway(kGatewayFile);
-        const char* args[] = {kWorker, "--host", gateway.host(), "--flap", argument, 0};
+        if (pipe(channel) < 0) return false;
         if (fcntl(channel[0], F_SETFL, O_NONBLOCK) >= 0 &&
             fcntl(channel[0], F_SETFD, FD_CLOEXEC) >= 0 && fcntl(channel[1], F_SETFD, FD_CLOEXEC) >= 0)
             child_ = launch(args, channel[1]);
         close(channel[1]);
-        if (child_ < 0) {
-            close(channel[0]);
+        if (child_ < 0) { close(channel[0]); return false; }
+        pipe_ = channel[0];
+        used_ = 0;
+        return true;
+    }
+    void probe() {   // is the DME answering? (read only)
+        reap();
+        if (busy()) return;
+        sinceProbe_ = 0;
+        const DiagnosticGateway gateway(kGatewayFile);
+        const char* args[] = {kWorker, "--host", gateway.host(), "--read", 0};
+        if (!runWorker(args)) return;
+        requested_ = kProbe;
+        postPoll();
+    }
+    void probed() {   // the probe's line: "read 60FD: <bytes>", "... refused by DME (NRC xx)", "...: no DME reply", ...
+        if (strstr(result_, "no DME reply") || strstr(result_, "gateway unavailable")) setIgnition(kIgnOff);
+        else if (strstr(result_, "read 60FD")) setIgnition(kIgnOn);   // data or a refusal: the DME is awake
+        // anything else ("Diagnostics busy"): unchanged, the next probe decides
+    }
+    bool start(unsigned mode) {
+        reap();
+        if (busy()) {   // one request at a time; a press during a probe runs right after it
+            if (requested_ == kProbe) pending_ = mode + 1u;
+            return true;
+        }
+        if (ignition_ == kIgnOff) { status(kTurnOn); turnOnShown_ = true; probe(); return true; }
+        const char argument[] = {static_cast<char>('0' + mode), 0};
+        const DiagnosticGateway gateway(kGatewayFile);
+        const char* args[] = {kWorker, "--host", gateway.host(), "--flap", argument, 0};
+        if (!runWorker(args)) {
             status("Could not start the flap request");
             return true;
         }
-        pipe_ = channel[0];
-        used_ = 0;
         requested_ = mode;
+        ++clearTag_;   // an older result's clear must not wipe this request's line
         status(mode == kAuto ? "Handing the flap back to the DME..." :
                mode == kOpen ? "Opening the flap..." : "Closing the flap...");
         postPoll();
@@ -359,6 +418,7 @@ class ExhaustFlap : public bmw::PluginApp {
         readAnimation();
         if (!busy()) current_ = holdMode();
         describe();
+        probe();
         if (resting_) {
             resting_ = false;
             if (arrives()) arrive();
@@ -380,7 +440,8 @@ public:
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
           frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pictures_(1), defaultStyle_(0), pulseOn_(true),
-          car_(0), style_(0), edge_(0), arriving_(false), arriveAt_(0), resting_(true) {
+          car_(0), style_(0), edge_(0), arriving_(false), arriveAt_(0), resting_(true), ignition_(kIgnUnknown),
+          sinceProbe_(0), pending_(0), turnOnShown_(false), clearTag_(0) {
         styleMask_[0] = styleMask_[1] = styleMask_[2] = styleMask_[3] = 0u;
     }
     virtual ~ExhaustFlap() { stopWorker(); }
@@ -438,11 +499,13 @@ public:
         if (key == kBeat) {
             if (tag != beat_ || !focused_) return true;   // an old chain, or the page is gone
             if (!busy()) refresh();
+            sinceProbe_ += kBeatMs;
+            if (sinceProbe_ >= (ignition_ == kIgnOff ? kProbeOffMs : kProbeOnMs)) probe();
             postEvent(kBeat, beat_, kBeatMs);
             return true;
         }
+        if (key == kClear) { if (tag == clearTag_ && ignition_ != kIgnOff) status(""); return true; }
         if (tag != generation_) return true;
-        if (key == kClear) { status(""); return true; }
         if (pipe_ >= 0) {
             ssize_t n = read(pipe_, result_ + used_, sizeof result_ - 1 - used_);
             if (n > 0) used_ += static_cast<size_t>(n);
@@ -451,7 +514,10 @@ public:
                 pipe_ = -1;
                 while (used_ && (result_[used_-1] == '\n' || result_[used_-1] == '\r')) --used_;
                 result_[used_] = 0;
-                if (!strncmp(result_, "Confirmed: Exhaust ", 19)) {
+                if (requested_ == kProbe) {
+                    probed();
+                } else if (!strncmp(result_, "Confirmed: Exhaust ", 19)) {
+                    setIgnition(kIgnOn);
                     unsigned previous = current_;
                     current_ = requested_;
                     describe();
@@ -461,12 +527,14 @@ public:
                     status(used_ ? result_ : "No result from the flap worker.");
                     current_ = kUnknown;
                     refresh();
-                    postEvent(kClear, generation_, 8000u);
+                    if (strstr(result_, "no DME reply")) setIgnition(kIgnOff);
+                    postEvent(kClear, ++clearTag_, 8000u);
                 }
             }
         }
         reap();
         if (busy()) postPoll();
+        else if (pending_) { const unsigned mode = pending_ - 1u; pending_ = 0; start(mode); }
         return true;
     }
 };

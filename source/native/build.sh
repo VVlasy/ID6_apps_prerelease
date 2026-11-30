@@ -54,10 +54,6 @@ cxx -Isrc/common -Isrc/ipc -Isdk -O2 -fno-exceptions -fPIC -shared src/plugins/m
 cxx -Isrc/common -Isrc/ipc -Isdk -O2 -fno-exceptions -fPIC -shared src/plugins/exhaust_flap.cpp \
     "$frameworks/libAppFramework.A.so" "$frameworks/libCoreFramework.A.so" -Lout \
     -Wl,--allow-shlib-undefined -Wl,-soname,libExhaustFlap.so -o out/libExhaustFlap.so
-cxx -Isrc/common -Isrc/ipc -Isdk -O2 -fno-exceptions -fPIC -shared src/plugins/exhaust_flap.cpp \
-    '-DEXHAUST_FLAP_APP="ExhaustFlapClassic"' -DEXHAUST_FLAP_ARRIVAL=0 \
-    "$frameworks/libAppFramework.A.so" "$frameworks/libCoreFramework.A.so" -Lout \
-    -Wl,--allow-shlib-undefined -Wl,-soname,libExhaustFlapClassic.so -o out/libExhaustFlapClassic.so
 cxx -Isrc/common -Isrc/ipc -Isdk -O2 -fno-exceptions -fPIC -shared src/plugins/shift_deck.cpp out/core.o \
     "$frameworks/libAppFramework.A.so" "$frameworks/libCoreFramework.A.so" -Lout -lm -lsocket \
     -Wl,--allow-shlib-undefined -Wl,-soname,libShiftDeck.so -o out/libShiftDeck.so

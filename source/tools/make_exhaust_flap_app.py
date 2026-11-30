@@ -349,11 +349,25 @@ MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the
 STYLES = ("Drive in", "Reverse in", "Swing in", "Fade in", "Off")   # arrival choices; frames +40 + 12 * style (kStyleAction 35..)
 STYLE_ACTION, PICTURE_RADIO, STYLE_RADIO = 35, 80, 85
 ACCENT_MODEL, ACCENT_COMPONENT = 72, 240   # picture n's accent: model 72 + n, image component 240 + n (kAccentModel)
-FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 50, 90, 56015    # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
+FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 1300, 90, 56015  # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
+OPTION_BUTTON = 140                   # the OPTION menu's entries: components 140, 141, 142
 # The lists: state, OPTION entry, raAction of the first choice, its combinedAction, the hmiAction back, radio model,
-# first radiobutton id. Every id is unique across the app.
-LISTS = ((111, "Picture", CAR_ACTION, 41, 61, PICTURE_RADIO, 400), (112, "Arrival", STYLE_ACTION, 45, 65, STYLE_RADIO, 420),
-         (113, "Left fade", FADE_ACTION, 52, 70, FADE_RADIO, 440))
+# first radiobutton id. Every id must be unique across the app, whatever the element (action, model, component, state):
+# v0723..v0725 gave the lists' actions the ids of the page's models (65..69, 51..53) and of the OPTION buttons (41, 42),
+# and lost every image. BoostDeck keeps them apart the same way (actions 2000+, models 5000+). check_ids() enforces it.
+LISTS = ((111, "Picture", CAR_ACTION, 1100, 1200, PICTURE_RADIO, 400), (112, "Arrival", STYLE_ACTION, 1120, 1220, STYLE_RADIO, 420),
+         (113, "Left fade", FADE_ACTION, 1140, 1240, FADE_RADIO, 440))
+
+
+def check_ids(root):
+    """Refuse a description in which two elements share an id, of whatever kind."""
+    seen = {}
+    for el in root.iter():
+        if el.tag == "property" or el.get("id") is None:
+            continue
+        if el.get("id") in seen:
+            raise SystemExit("id %s is used by <%s> and <%s>" % (el.get("id"), seen[el.get("id")], el.tag))
+        seen[el.get("id")] = el.tag
 
 
 def edge_fade(img, left=MARGIN, right=0):
@@ -664,7 +678,7 @@ def build_rear(args):
     if any(lists.values()):
         options = ET.SubElement(page, "optionComponents")
         for n, (state, title, _, _, _, _, _) in enumerate(LISTS):
-            if lists[state]: ET.SubElement(options, "button", id=str(40 + n), action=str(state - 100), text=title)
+            if lists[state]: ET.SubElement(options, "button", id=str(OPTION_BUTTON + n), action=str(state - 100), text=title)
     group = ET.SubElement(page, "components")
     position(ET.SubElement(group, "image", id="230", model="66"), LX, 40, *TITLE_SIZE, artwork=True)
     position(ET.SubElement(group, "label", id="322", model="53"), LX, 134, 520, 36)
@@ -688,6 +702,7 @@ def build_rear(args):
         sub = ET.SubElement(ET.SubElement(states, "hmiState", id=str(state), parentId="100", text=title), "components")
         for i, text in zip(slots[state], lists[state]):
             ET.SubElement(sub, "radiobutton", id=str(base + i), action=str(comb + i), model=str(radio + i), text=text)
+    check_ids(doc)
     ET.indent(doc, space="  ")
     ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
 
