@@ -106,44 +106,45 @@ STATES = {56310: ("closed", "CLOSED", BLUE, 0), 56311: ("open", "OPEN", ORANGE, 
           56312: ("auto", "AUTO", WHITE, 50), 56313: ("unknown", "", DIM, 50)}
 
 
-def glyph(progress, word, word_rgb, caption, font, small, line_rgb=(222, 222, 226)):
-    """Twin tailpipes seen from behind (the exhaust-valve button pictogram): two double-ring openings under a swept
-    housing line, white line art, tilted a little. progress 0..1 colours the openings: 0 blue discs (closed),
-    0.5 dark (auto, the line art alone), 1 orange discs (open); in between the colour fades through dark."""
+def glyph(bar, arcs, brightness, word, word_rgb, caption, font, small):
+    """Twin tailpipes seen from behind (the exhaust-valve button pictogram), white line art the way iDrive 6 draws its
+    icons. bar 0..1: the shut valve plates inside the openings (closed); arcs 0..1: three sound arcs fading in one by one
+    (open); brightness 0..1: grey to white (Auto rests dim). No colour in the icon; the state word carries a quiet tint."""
     scale = 4
     W2, H2 = 300 * scale, 200 * scale
     layer = Image.new("RGBA", (W2, H2))
     draw = ImageDraw.Draw(layer)
+    g = int(110 + 125 * brightness)
+    line = (g, g, g + 4, 255)
     w = 7 * scale
     tips = ((98 * scale, 112 * scale), (190 * scale, 112 * scale))
     R, r = 40 * scale, 27 * scale
-    # opening colour from progress
-    if progress < 0.5:
-        t = progress / 0.5
-        fill = tuple(int(BLUE[i] * (1 - t) + 14 * t) for i in range(3))
-    else:
-        t = (progress - 0.5) / 0.5
-        fill = tuple(int(14 * (1 - t) + ORANGE[i] * t) for i in range(3))
-    # the housing: a short diagonal on the left, the top edge, and a sweep down around the right tip
     hx, hy = tips[1]
-    draw.line(((40 * scale, 150 * scale), (58 * scale, 62 * scale)), fill=(*line_rgb, 255), width=w)
-    draw.line(((58 * scale, 62 * scale), (hx, 62 * scale)), fill=(*line_rgb, 255), width=w)
-    draw.arc((hx - 50 * scale, hy - 50 * scale, hx + 50 * scale, hy + 50 * scale), start=-90, end=60,
-             fill=(*line_rgb, 255), width=w)
+    draw.line(((40 * scale, 150 * scale), (58 * scale, 62 * scale)), fill=line, width=w)
+    draw.line(((58 * scale, 62 * scale), (hx, 62 * scale)), fill=line, width=w)
+    draw.arc((hx - 50 * scale, hy - 50 * scale, hx + 50 * scale, hy + 50 * scale), start=-90, end=60, fill=line, width=w)
     for cx, cy in tips:
-        draw.ellipse((cx - R, cy - R, cx + R, cy + R), fill=(10, 10, 12, 255), outline=(*line_rgb, 255), width=w)
-        ox, oy = 3 * scale, 3 * scale   # the inner wall sits a little off-centre: perspective
-        draw.ellipse((cx - r + ox, cy - r + oy, cx + r + ox, cy + r + oy), fill=(*fill, 255),
-                     outline=(*line_rgb, 255), width=5 * scale)
+        draw.ellipse((cx - R, cy - R, cx + R, cy + R), fill=(8, 8, 10, 255), outline=line, width=w)
+        ox, oy = 3 * scale, 3 * scale
+        draw.ellipse((cx - r + ox, cy - r + oy, cx + r + ox, cy + r + oy), fill=(8, 8, 10, 255), outline=line, width=5 * scale)
+        if bar > 0:   # the valve plate, shut: a bar across the opening
+            a = int(255 * bar)
+            draw.line(((cx - r * 0.78 + ox, cy + oy), (cx + r * 0.78 + ox, cy + oy)), fill=(g, g, g + 4, a), width=6 * scale)
+    for k in range(3):
+        alpha = max(0.0, min(1.0, (arcs - k / 3.0) * 3.0))
+        if alpha <= 0: continue
+        ax, ay = tips[0]
+        rad = (58 + k * 18) * scale
+        draw.arc((ax - rad, ay - rad, ax + rad, ay + rad), start=152, end=208, fill=(g, g, g + 4, int(255 * alpha)), width=w)
     layer = layer.rotate(10, resample=Image.BICUBIC, expand=False)
     img = Image.new("RGBA", (GW * scale, GH * scale))
-    img.alpha_composite(layer, (20 * scale, -14 * scale))
+    img.alpha_composite(layer, (40 * scale, -14 * scale))
     img = img.resize((GW, GH), Image.LANCZOS)
     draw = ImageDraw.Draw(img)
     if word:
-        draw.text((330, 62), word, font=font, anchor="lm", fill=(*word_rgb, 255))
+        draw.text((330, 66), word, font=font, anchor="lm", fill=(*word_rgb, 255))
     if caption:
-        draw.text((332, 122), caption, font=small, anchor="lm", fill=(150, 150, 155, 255))
+        draw.text((332, 118), caption, font=small, anchor="lm", fill=(140, 140, 146, 255))
     return img
 
 
@@ -225,7 +226,7 @@ def main():
     except OSError:
         font = ImageFont.load_default(size=48)
     try:
-        small = ImageFont.truetype(args.font, 22)
+        small = ImageFont.truetype(args.font.replace("-Bold", ""), 22)
     except OSError:
         small = ImageFont.load_default(size=22)
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
@@ -236,19 +237,21 @@ def main():
             images.update({identifier: auto_tile(active, font, small) for identifier, active in AUTO.items()})
         else:
             try:
-                word_font = ImageFont.truetype(args.font, 58)
+                word_font = ImageFont.truetype(args.font.replace("-Bold", ""), 50)
             except OSError:
-                word_font = ImageFont.load_default(size=58)
+                word_font = ImageFont.load_default(size=50)
             captions = {"closed": "held until Auto  \u00b7  hands back above 4000 rpm", "open": "held until Auto",
                         "auto": "the DME decides", "unknown": "reading the flap state"}
+            cool, white, grey = (159, 180, 200), (242, 242, 242), (138, 138, 142)
             images = {
-                56310: glyph(0.0, "CLOSED", BLUE, captions["closed"], word_font, small),
-                56311: glyph(1.0, "OPEN", ORANGE, captions["open"], word_font, small),
-                56312: glyph(0.5, "AUTO", WHITE, captions["auto"], word_font, small),
-                56313: glyph(0.5, "", DIM, captions["unknown"], word_font, small, line_rgb=DIM),
+                56310: glyph(1.0, 0.0, 1.0, "Closed", cool, captions["closed"], word_font, small),
+                56311: glyph(0.0, 1.0, 1.0, "Open", white, captions["open"], word_font, small),
+                56312: glyph(0.0, 0.0, 0.45, "Auto", grey, captions["auto"], word_font, small),
+                56313: glyph(0.0, 0.0, 0.3, "", grey, captions["unknown"], word_font, small),
             }
-            for i in range(10):   # 56320 closed (blue) ... 56324/5 dark ... 56329 open (orange); no word meanwhile
-                images[56320 + i] = glyph(i / 9.0, "", WHITE, "", word_font, small)
+            for i in range(10):   # 56320 closed ... 56329 open: the plates fade out, then the arcs come in one by one
+                p = i / 9.0
+                images[56320 + i] = glyph(max(0.0, 1.0 - p / 0.45), max(0.0, (p - 0.5) / 0.5), 1.0, "", white, "", word_font, small)
         images[56014] = Image.new("RGBA", (1, 1))
         for identifier, image in sorted(images.items()):
             buffer = BytesIO()
