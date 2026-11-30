@@ -3,8 +3,12 @@
 Layout is the 8:3 logical layout (1280 x 480 / 1440 x 540) that MHD+ Suite's flap page uses.
 Connector 121 and weight 212 are unused by the other apps. Image ids match the plugin: Open 56200/1,
 Auto 56202/3, Closed 56204/5 (even resting, odd selected), 56014 transparent button face.
-RHMI property 22 (bookmarkable) is set on the entry and on the three tiles so the iDrive favourite buttons
+RHMI property 22 (bookmarkable) is set on the entry and on the tiles so the iDrive favourite buttons
 can store them; upstream apps only set 23 (speakable). Whether the HMI fires a stored tile is tested on the car.
+
+--tiles 2 (default): an Open/Closed toggle tile (action 26) and an Auto tile (action 25). Images: 56210 toggle idle,
+56211 toggle showing open, 56212 toggle showing closed, 56213 auto idle, 56214 auto active. --tiles 3: the original
+Open / Auto / Closed tiles with images 56200-56205.
 """
 import argparse
 from io import BytesIO
@@ -36,6 +40,64 @@ def tile(text, active, font):
     return img
 
 
+TW, TH = 560, 220
+TOGGLE = {56210: None, 56211: "open", 56212: "closed"}
+AUTO = {56213: False, 56214: True}
+RED, RED_DARK, GREY, GREY_DARK = (242, 8, 49), (155, 4, 37), (44, 46, 55), (29, 30, 37)
+
+
+def gradient(draw, box, top, bottom, radius):
+    x0, y0, x1, y1 = box
+    for y in range(y0, y1 + 1):
+        t = (y - y0) / max(1, y1 - y0)
+        rgb = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom))
+        draw.line((x0, y, x1, y), fill=(*rgb, 255))
+
+
+def rounded(img, radius):
+    mask = Image.new("L", img.size)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, img.width - 1, img.height - 1), radius=radius, fill=255)
+    img.putalpha(mask)
+
+
+def toggle_tile(state, font, small):
+    """One tile, two halves: OPEN | CLOSED. The half that is held glows red; in Auto both are dark."""
+    img = Image.new("RGBA", (TW, TH))
+    draw = ImageDraw.Draw(img)
+    gradient(draw, (0, 0, TW - 1, TH - 1), GREY, GREY_DARK, 14)
+    rounded(img, 14)
+    draw = ImageDraw.Draw(img)
+    halves = {"open": (18, 18, TW // 2 - 6, TH - 58), "closed": (TW // 2 + 6, 18, TW - 18, TH - 58)}
+    for name, box in halves.items():
+        active = state == name
+        half = Image.new("RGBA", (box[2] - box[0] + 1, box[3] - box[1] + 1))
+        hd = ImageDraw.Draw(half)
+        gradient(hd, (0, 0, half.width - 1, half.height - 1), RED if active else (58, 60, 70), RED_DARK if active else (38, 40, 48), 10)
+        rounded(half, 10)
+        img.alpha_composite(half, (box[0], box[1]))
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle(box, radius=10, outline="#ff4361" if active else "#5a5d68", width=2)
+        cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+        draw.text((cx, cy), name.upper(), font=font, anchor="mm", fill="#f7eff0" if active else "#b9bcc6")
+    draw.rounded_rectangle((0, 0, TW - 1, TH - 1), radius=14, outline="#ff4361" if state else "#4b4d56", width=2)
+    caption = "press: switch to closed" if state == "open" else "press: switch to open" if state == "closed" else "auto - press to open"
+    draw.text((TW // 2, TH - 28), caption, font=small, anchor="mm", fill="#d9d4d6" if state else "#9a9ca6")
+    return img
+
+
+def auto_tile(active, font, small):
+    img = Image.new("RGBA", (TW, TH))
+    draw = ImageDraw.Draw(img)
+    gradient(draw, (0, 0, TW - 1, TH - 1), RED if active else GREY, RED_DARK if active else GREY_DARK, 14)
+    rounded(img, 14)
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((0, 0, TW - 1, TH - 1), radius=14, outline="#ff4361" if active else "#4b4d56", width=2)
+    draw.text((TW // 2, TH // 2 - 14), "AUTO", font=font, anchor="mm", fill="#f7eff0")
+    draw.text((TW // 2, TH - 28), "the DME decides" if active else "press: hand the flap back", font=small, anchor="mm",
+              fill="#fff2f4" if active else "#9a9ca6")
+    return img
+
+
 def position(node, x, y, w, h, artwork=False):
     props = ET.SubElement(node, "properties")
     for prop, value in ((20, x), (21, y), (9, w), (10, h)):
@@ -50,6 +112,7 @@ def main():
     parser.add_argument("--manifests", type=Path, default=Path(__file__).resolve().parents[1] / "native" / "manifests")
     parser.add_argument("--images", type=Path, required=True, help="output path for ExhaustFlap_ALL_Images.zip")
     parser.add_argument("--font", default="DejaVuSans-Bold.ttf")
+    parser.add_argument("--tiles", type=int, choices=(2, 3), default=2, help="2: Open/Closed toggle + Auto; 3: Open / Auto / Closed")
     args = parser.parse_args()
 
     manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()
@@ -70,22 +133,27 @@ def main():
     ET.SubElement(entry_props, "property", id="23", value="2")
     actions = ET.SubElement(app, "actions")
     ET.SubElement(actions, "hmiAction", id="10", target="100")
-    for action in (25, 26, 27):
+    for action in ((25, 26, 27) if args.tiles == 3 else (25, 26)):
         ET.SubElement(actions, "raAction", id=str(action))
     models = ET.SubElement(app, "models")
     ET.SubElement(models, "raDataModel", id="51", modelType="Richtext")
-    for model, image in ((65, 56014), (66, 56200), (67, 56202), (68, 56204)):
+    if args.tiles == 3:
+        tiles = ((52, 130, W, H, 26), (384, 130, W, H, 25), (716, 130, W, H, 27))   # Open, Auto, Closed as on MHD+ Suite's page
+        resting = (56200, 56202, 56204)
+    else:
+        tiles = ((60, 120, TW, TH, 26), (660, 120, TW, TH, 25))                     # Open/Closed toggle, Auto
+        resting = (56210, 56213)
+    for model, image in ((65, 56014),) + tuple(zip((66, 67, 68), resting)):
         ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
     states = ET.SubElement(app, "hmiStates")
     page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
     group = ET.SubElement(page, "components")
-    # left to right: Open (action 26), Auto (25), Closed (27), as on MHD+ Suite's flap page
-    for index, (x, action) in enumerate(((52, 26), (384, 25), (716, 27))):
-        position(ET.SubElement(group, "image", id=str(230 + index), model=str(66 + index)), x, 130, W, H, artwork=True)
+    for index, (x, y, w, h, action) in enumerate(tiles):
+        position(ET.SubElement(group, "image", id=str(230 + index), model=str(66 + index)), x, y, w, h, artwork=True)
         button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), imageModel="65")
-        position(button, x, 130, W, H)
+        position(button, x, y, w, h)
         ET.SubElement(button.find("properties"), "property", id="22", value="true")   # bookmarkable tile
-    position(ET.SubElement(group, "label", id="321", model="51"), 35, 360, 1020, 50)
+    position(ET.SubElement(group, "label", id="321", model="51"), 35, 370, 1020, 50)
     ET.indent(doc, space="  ")
     ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
 
@@ -93,8 +161,16 @@ def main():
         font = ImageFont.truetype(args.font, 48)
     except OSError:
         font = ImageFont.load_default(size=48)
+    try:
+        small = ImageFont.truetype(args.font, 22)
+    except OSError:
+        small = ImageFont.load_default(size=22)
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
-        images = {identifier: tile(text, active, font) for identifier, (text, active) in TILES.items()}
+        if args.tiles == 3:
+            images = {identifier: tile(text, active, font) for identifier, (text, active) in TILES.items()}
+        else:
+            images = {identifier: toggle_tile(state, font, small) for identifier, state in TOGGLE.items()}
+            images.update({identifier: auto_tile(active, font, small) for identifier, active in AUTO.items()})
         images[56014] = Image.new("RGBA", (1, 1))
         for identifier, image in sorted(images.items()):
             buffer = BytesIO()
