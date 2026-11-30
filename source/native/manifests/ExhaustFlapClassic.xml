@@ -11,9 +11,25 @@
       <hmiAction id="10" target="100" />
       <raAction id="25" />
       <raAction id="26" />
-      <raAction id="31" />
-      <raAction id="32" />
-      <raAction id="33" />
+      <hmiAction id="11" target="111" />
+      <combinedAction id="41">
+        <actions>
+          <raAction id="31" />
+          <hmiAction id="61" target="100" />
+        </actions>
+      </combinedAction>
+      <combinedAction id="42">
+        <actions>
+          <raAction id="32" />
+          <hmiAction id="62" target="100" />
+        </actions>
+      </combinedAction>
+      <combinedAction id="43">
+        <actions>
+          <raAction id="33" />
+          <hmiAction id="63" target="100" />
+        </actions>
+      </combinedAction>
     </actions>
     <models>
       <raDataModel id="51" modelType="Richtext" />
@@ -24,13 +40,14 @@
       <imageIdModel id="66" imageId="56343" />
       <imageIdModel id="67" imageId="56500" />
       <imageIdModel id="68" imageId="56510" />
+      <raBoolModel id="80" />
+      <raBoolModel id="81" />
+      <raBoolModel id="82" />
     </models>
     <hmiStates>
       <hmiState id="100" text="Exhaust Flap">
         <optionComponents>
-          <button id="40" action="31" text="Car: Tailpipes" />
-          <button id="41" action="32" text="Car: M2 Competition 3D" />
-          <button id="42" action="33" text="Car: M2 Competition photo" />
+          <button id="40" action="11" text="Picture" />
         </optionComponents>
         <components>
           <image id="230" model="66">
@@ -105,6 +122,13 @@
               <property id="3" value="true" />
             </properties>
           </image>
+        </components>
+      </hmiState>
+      <hmiState id="111" parentId="100" text="Picture">
+        <components>
+          <radiobutton id="400" action="41" model="80" text="Tailpipes" />
+          <radiobutton id="401" action="42" model="81" text="M2 Competition 3D" />
+          <radiobutton id="402" action="43" model="82" text="M2 Competition photo" />
         </components>
       </hmiState>
     </hmiStates>

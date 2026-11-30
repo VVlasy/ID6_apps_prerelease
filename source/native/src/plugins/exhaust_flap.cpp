@@ -5,8 +5,9 @@
 // held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. A change fades the old accent out
 // first. Pace and switches from animation.txt next to the plugin. The buttons drive the same worker as MHD+ Suite's flap
 // page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out.
-// Where the page has several cars (the generator's --car, repeated), the OPTION menu picks one; the choice is kept in
-// car.txt next to the plugin. Car n's picture and accents sit 100 * n image ids above car 0's.
+// OPTION menu: "Picture" and "Arrival" open radio lists (BMW's radiobutton); the choices are kept in settings.txt next to
+// the plugin. Picture n's image, accents and arrivals sit 100 * n image ids above picture 0's; its arrival in style s
+// (0 drive in, 1 reverse in, 2 swing in, 3 fade in) at +40 + 12 s. A picture without the chosen style fades in.
 // Framework use is limited to calls the other iDriveDeck plugins already make; setProperty and Parcel(bool), which only
 // the entrynav BoostDeck uses, are looked up at run time, so a framework without them still loads the plugin.
 // The same source builds Exhaust Flap Classic: -DEXHAUST_FLAP_APP='"ExhaustFlapClassic"' -DEXHAUST_FLAP_ARRIVAL=0, the
@@ -35,8 +36,9 @@ const unsigned kAnim = 0x45584841u;    // 'EXHA'
 const unsigned kRest = 0x45584852u;    // 'EXHR'
 const char kWorker[] = EXHAUST_FLAP_DIR "/exhaust-flap-worker-qnx";
 const char kGatewayFile[] = EXHAUST_FLAP_DIR "/gateway-ip.txt";
-// "frame_ms=40 pulse=1 pulse_ms=110 arrive=2 arrive_ms=80 auto_off=1"; arrive: bit n set = picture n has arrival frames
-// (the generator writes this file); auto_off: 0 leave the Auto button, 1 grey it out in Auto, 2 hide it in Auto
+// "frame_ms=40 pulse=1 pulse_ms=110 arrive_ms=80 auto_off=1 arrival=0 pictures=4 drive=10 reverse=10 swing=10 fade=15",
+// written by the generator: drive/reverse/swing/fade bit n = picture n has those frames; arrival = the default style;
+// auto_off: 0 leave the Auto button, 1 grey it out in Auto, 2 hide it in Auto
 const char kAnimFile[] = EXHAUST_FLAP_DIR "/animation.txt";
 const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the worker's hold
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
@@ -50,9 +52,12 @@ const unsigned kNone = 56510u;                                  // the accent st
 const unsigned kFadeFirst[3] = {0u, 56511u, 56521u}, kFade = 10u;   // open, closed: faint ... full
 const unsigned kPulseFirst = 56531u, kPulse = 8u;               // open, breathing: full ... faint
 const unsigned kCar = 56500u;                                   // the car, still
-const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // OPTION menu actions 31..34 (MAX_CARS, CAR_ACTION)
-const char kCarFile[] = EXHAUST_FLAP_DIR "/car.txt";            // "car=<n>", written when a car is picked
-const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrival, above its own id: far and faint ...
+const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // Picture list actions 31..34 (MAX_CARS, CAR_ACTION)
+const unsigned kStyleAction = 35u, kStyles = 5u, kFadeStyle = 3u, kOff = 4u;   // Arrival list 35..39: drive, reverse,
+                                                                                  // swing, fade, off
+const unsigned kPictureRadio = 80u, kStyleRadio = 85u;          // the lists' raBoolModels
+const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style>", written when a choice is made
+const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrivals, above its own id
 
 // A component property at run time (1 enabled, 2 selectable, 3 visible), resolved on first use. Returns false and does
 // nothing where the framework lacks either symbol.
@@ -101,9 +106,11 @@ class ExhaustFlap : public bmw::PluginApp {
     bool pulsing_;
     int pulseDir_;
     unsigned pulseAt_;
-    unsigned frameMs_, pulseMs_, arriveMs_, autoOff_, arriveMask_;
+    unsigned frameMs_, pulseMs_, arriveMs_, autoOff_, pictures_, defaultStyle_;
+    unsigned styleMask_[4];  // per arrival style: bit n = picture n has its frames
     bool pulseOn_;
-    unsigned car_;         // the picked car, 0 = the default
+    unsigned car_;         // the picked picture, 0 = the default
+    unsigned style_;       // the picked arrival style
     bool arriving_;        // the car is still arriving; the accent waits for it
     unsigned arriveAt_;
     bool resting_;         // the page was left: the car stands at the arrival's first frame
@@ -116,13 +123,17 @@ class ExhaustFlap : public bmw::PluginApp {
     }
     void readAnimation() {
         FILE* f = fopen(kAnimFile, "r");
-        char line[160] = "";
+        char line[256] = "";
         if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
         frameMs_ = keyValue(line, "frame_ms=", 40u, 16u, 500u);
         pulseMs_ = keyValue(line, "pulse_ms=", 110u, 30u, 1000u);
         pulseOn_ = keyValue(line, "pulse=", 1u, 0u, 1u) == 1u;
         arriveMs_ = keyValue(line, "arrive_ms=", 80u, 16u, 500u);
-        arriveMask_ = EXHAUST_FLAP_ARRIVAL ? keyValue(line, "arrive=", 0u, 0u, (1u << kMaxCars) - 1u) : 0u;
+        pictures_ = keyValue(line, "pictures=", 1u, 1u, kMaxCars);
+        defaultStyle_ = keyValue(line, "arrival=", 0u, 0u, kOff);
+        const char* keys[4] = {"drive=", "reverse=", "swing=", "fade="};
+        for (unsigned s = 0; s < 4u; ++s)
+            styleMask_[s] = EXHAUST_FLAP_ARRIVAL ? keyValue(line, keys[s], 0u, 0u, (1u << kMaxCars) - 1u) : 0u;
         autoOff_ = keyValue(line, "auto_off=", 1u, 0u, 2u);
     }
 
@@ -175,24 +186,37 @@ class ExhaustFlap : public bmw::PluginApp {
     void postPoll() { postEvent(kPoll, generation_, 100u); }
     void accent(unsigned id) { updateModel(68u, bmw::ImageID(id + car_ * kCarStride)); }
     void stillCar() { updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride)); }
-    void arrivalFrame(unsigned n) { updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride + kArriveFirst + n)); }
-    bool arrives() const { return (arriveMask_ >> car_) & 1u; }   // only pictures with frames (3D renders) arrive
-    void loadCar() {
-        FILE* f = fopen(kCarFile, "r");
-        unsigned v = 0u;
-        if (f) { if (fscanf(f, "car=%u", &v) != 1 || v >= kMaxCars) v = 0u; fclose(f); }
-        car_ = v;
+    unsigned arrivalStyle() const {   // the chosen style if this picture has it, else its fade, else none (kOff)
+        if (style_ >= kOff) return kOff;
+        if ((styleMask_[style_] >> car_) & 1u) return style_;
+        return ((styleMask_[kFadeStyle] >> car_) & 1u) ? kFadeStyle : kOff;
     }
-    void pickCar(unsigned n) {
-        if (n >= kMaxCars || n == car_) return;
-        car_ = n;
-        FILE* f = fopen(kCarFile, "w");
-        if (f) { fprintf(f, "car=%u\n", n); fclose(f); }
-        arriving_ = false;
-        stillCar();
-        transition(current_);   // the new car with the state's accent at once, the open glow breathing on
+    bool arrives() const { return arrivalStyle() != kOff; }
+    void arrivalFrame(unsigned n) {
+        updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride + kArriveFirst + kArrive * arrivalStyle() + n));
     }
-    template <unsigned N> bool onCar(const bmw::Parcel&) { pickCar(N); return true; }
+    void loadSettings() {
+        FILE* f = fopen(kSettingsFile, "r");
+        char line[80] = "";
+        if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
+        car_ = keyValue(line, "car=", 0u, 0u, kMaxCars - 1u);
+        if (car_ >= pictures_) car_ = 0u;
+        style_ = keyValue(line, "arrival=", defaultStyle_, 0u, kOff);
+    }
+    void saveSettings() {
+        FILE* f = fopen(kSettingsFile, "w");
+        if (f) { fprintf(f, "car=%u arrival=%u\n", car_, style_); fclose(f); }
+    }
+    void radios() {   // the lists' marks
+        for (unsigned i = 0; i < pictures_ && pictures_ > 1u; ++i) updateModel(kPictureRadio + i, i == car_);
+        if (EXHAUST_FLAP_ARRIVAL)
+            for (unsigned s = 0; s < kStyles; ++s) updateModel(kStyleRadio + s, s == style_);
+    }
+    // A choice is made on the list page, and the combined action brings the flap page back: show the choice from the
+    // start there (the arrival, or the still picture and the accent fading in).
+    void picked() { saveSettings(); radios(); rest(); }
+    template <unsigned N> bool onCar(const bmw::Parcel&) { if (N < pictures_) { car_ = N; picked(); } return true; }
+    template <unsigned S> bool onStyle(const bmw::Parcel&) { style_ = S; picked(); return true; }
     void rest() {   // the page is gone: the car back to the start of its arrival, no accent
         ++anim_;   // ends a fade still running
         nRuns_ = run_ = frame_ = 0;
@@ -338,8 +362,10 @@ public:
         : PluginApp(d, name, maj, min, version, cfg, res), child_(-1), pipe_(-1),
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
-          frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), arriveMask_(0), pulseOn_(true),
-          car_(0), arriving_(false), arriveAt_(0), resting_(true) {}
+          frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pictures_(1), defaultStyle_(0), pulseOn_(true),
+          car_(0), style_(0), arriving_(false), arriveAt_(0), resting_(true) {
+        styleMask_[0] = styleMask_[1] = styleMask_[2] = styleMask_[3] = 0u;
+    }
     virtual ~ExhaustFlap() { stopWorker(); }
     virtual bool onFinalize() { stopWorker(); return true; }
     virtual bool onInit() {
@@ -359,13 +385,24 @@ public:
         addHandler(kCarAction + 2u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onCar<3u> >;
         addHandler(kCarAction + 3u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onStyle<0u> >;
+        addHandler(kStyleAction, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onStyle<1u> >;
+        addHandler(kStyleAction + 1u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onStyle<2u> >;
+        addHandler(kStyleAction + 2u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onStyle<3u> >;
+        addHandler(kStyleAction + 3u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onStyle<4u> >;
+        addHandler(kStyleAction + 4u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onFocus>;
         addHandler(kPage, 1u, action);   // HMI event 1: focus of the page, payload bool
         current_ = holdMode();
         readAnimation();
         describe();
         status("");
-        loadCar();
+        loadSettings();
+        radios();
         rest();
         if (child_ > 0) postPoll();
         return true;
