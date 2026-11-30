@@ -6,9 +6,11 @@ Auto 56202/3, Closed 56204/5 (even resting, odd selected), 56014 transparent but
 RHMI property 22 (bookmarkable) is set on the entry and on the tiles so the iDrive favourite buttons
 can store them; upstream apps only set 23 (speakable). Whether the HMI fires a stored tile is tested on the car.
 
---tiles 2 (default): an Open/Closed toggle tile (action 26) and an Auto tile (action 25). Images: 56210 toggle idle,
-56211 toggle showing open, 56212 toggle showing closed, 56213 auto idle, 56214 auto active. --tiles 3: the original
-Open / Auto / Closed tiles with images 56200-56205.
+--layout glyph (default): an exhaust-pipe glyph with the flap plate drawn in the state's colour and a small state word
+(image 56310 closed, 56311 open, 56312 auto, 56313 unknown), ten plate-angle frames 56320-56329 the plugin cycles while a
+request runs, and two native text buttons: Open / Close (action 26) and Auto (action 25), drawn by the HMI in its own style.
+--layout tiles2: Open/Closed toggle tile + Auto tile (images 56210-56214). --layout tiles3: Open / Auto / Closed tiles
+(56200-56205), as on MHD+ Suite's page.
 """
 import argparse
 from io import BytesIO
@@ -98,6 +100,37 @@ def auto_tile(active, font, small):
     return img
 
 
+GW, GH = 1020, 180          # the glyph image: pipe at the left, state word to its right
+ORANGE, BLUE, WHITE, DIM = (255, 138, 42), (74, 168, 232), (216, 216, 216), (122, 122, 128)
+STATES = {56310: ("closed", "CLOSED", BLUE, 0), 56311: ("open", "OPEN", ORANGE, 90),
+          56312: ("auto", "AUTO", WHITE, 50), 56313: ("unknown", "", DIM, 50)}
+
+
+def glyph(angle, plate_rgb, word, word_rgb, caption, font, small, waves=False):
+    """Exhaust pipe end seen from behind: a ring, the flap plate inside it at `angle` (0 closed, 90 edge-on = open)."""
+    import math
+    scale = 4
+    img = Image.new("RGBA", (GW * scale, GH * scale))
+    draw = ImageDraw.Draw(img)
+    cx, cy, r = 110 * scale, 90 * scale, 68 * scale
+    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(18, 18, 20, 255), outline=(205, 205, 210, 255), width=7 * scale)
+    half = max(3 * scale, int((r - 12 * scale) * math.cos(math.radians(angle))))
+    draw.ellipse((cx - half, cy - (r - 12 * scale), cx + half, cy + (r - 12 * scale)), fill=(*plate_rgb, 255))
+    draw.line((cx, cy - r + 7 * scale, cx, cy + r - 7 * scale), fill=(120, 120, 124, 255), width=2 * scale)   # hinge
+    if waves:
+        for i, alpha in enumerate((230, 160, 90)):
+            x = cx + r + (18 + i * 22) * scale
+            draw.arc((x - 40 * scale, cy - (40 + i * 10) * scale, x + 40 * scale, cy + (40 + i * 10) * scale),
+                     start=-38, end=38, fill=(*ORANGE, alpha), width=5 * scale)
+    img = img.resize((GW, GH), Image.LANCZOS)
+    draw = ImageDraw.Draw(img)
+    if word:
+        draw.text((330, 62), word, font=font, anchor="lm", fill=(*word_rgb, 255))
+    if caption:
+        draw.text((332, 122), caption, font=small, anchor="lm", fill=(150, 150, 155, 255))
+    return img
+
+
 def position(node, x, y, w, h, artwork=False):
     props = ET.SubElement(node, "properties")
     for prop, value in ((20, x), (21, y), (9, w), (10, h)):
@@ -112,8 +145,9 @@ def main():
     parser.add_argument("--manifests", type=Path, default=Path(__file__).resolve().parents[1] / "native" / "manifests")
     parser.add_argument("--images", type=Path, required=True, help="output path for ExhaustFlap_ALL_Images.zip")
     parser.add_argument("--font", default="DejaVuSans-Bold.ttf")
-    parser.add_argument("--tiles", type=int, choices=(2, 3), default=2, help="2: Open/Closed toggle + Auto; 3: Open / Auto / Closed")
+    parser.add_argument("--layout", choices=("glyph", "tiles2", "tiles3"), default="glyph")
     args = parser.parse_args()
+    args.tiles = {"tiles3": 3, "tiles2": 2, "glyph": 0}[args.layout]
 
     manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()
     manifest.find("name").text = NAME
@@ -140,9 +174,12 @@ def main():
     if args.tiles == 3:
         tiles = ((52, 130, W, H, 26), (384, 130, W, H, 25), (716, 130, W, H, 27))   # Open, Auto, Closed as on MHD+ Suite's page
         resting = (56200, 56202, 56204)
-    else:
+    elif args.tiles == 2:
         tiles = ((60, 120, TW, TH, 26), (660, 120, TW, TH, 25))                     # Open/Closed toggle, Auto
         resting = (56210, 56213)
+    else:
+        tiles = ()
+        resting = (56313,)                                                          # the glyph: unknown until the plugin reads the hold
     for model, image in ((65, 56014),) + tuple(zip((66, 67, 68), resting)):
         ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
     states = ET.SubElement(app, "hmiStates")
@@ -153,7 +190,14 @@ def main():
         button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), imageModel="65")
         position(button, x, y, w, h)
         ET.SubElement(button.find("properties"), "property", id="22", value="true")   # bookmarkable tile
-    position(ET.SubElement(group, "label", id="321", model="51"), 35, 370, 1020, 50)
+    if not tiles:
+        # the glyph image across the top, two native text buttons (the HMI draws them and their focus) below, status line last
+        position(ET.SubElement(group, "image", id="230", model="66"), 130, 90, GW, GH, artwork=True)
+        for index, (x, w, action, text) in enumerate(((130, 480, 26, "Open / Close"), (650, 480, 25, "Auto"))):
+            button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text=text)
+            position(button, x, 300, w, 52)
+            ET.SubElement(button.find("properties"), "property", id="22", value="true")   # bookmarkable
+    position(ET.SubElement(group, "label", id="321", model="51"), 35 if tiles else 130, 370 if tiles else 390, 1020, 50)
     ET.indent(doc, space="  ")
     ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
 
@@ -168,9 +212,22 @@ def main():
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
         if args.tiles == 3:
             images = {identifier: tile(text, active, font) for identifier, (text, active) in TILES.items()}
-        else:
+        elif args.tiles == 2:
             images = {identifier: toggle_tile(state, font, small) for identifier, state in TOGGLE.items()}
             images.update({identifier: auto_tile(active, font, small) for identifier, active in AUTO.items()})
+        else:
+            try:
+                word_font = ImageFont.truetype(args.font, 58)
+            except OSError:
+                word_font = ImageFont.load_default(size=58)
+            captions = {"closed": "held until Auto  \u00b7  hands back above 4000 rpm", "open": "held until Auto",
+                        "auto": "the DME decides", "unknown": "reading the flap state"}
+            images = {}
+            for identifier, (state, word, rgb, angle) in STATES.items():
+                images[identifier] = glyph(angle, rgb if state != "unknown" else DIM, word, rgb, captions[state],
+                                           word_font, small, waves=(state == "open"))
+            for i in range(10):   # 56320 closed ... 56329 open: the plate turning, no word; the status line talks meanwhile
+                images[56320 + i] = glyph(i * 10, WHITE, "", WHITE, "", word_font, small)
         images[56014] = Image.new("RGBA", (1, 1))
         for identifier, image in sorted(images.items()):
             buffer = BytesIO()

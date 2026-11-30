@@ -1,5 +1,7 @@
-// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap. Two tiles: an Open/Closed toggle and Auto, driving the
-// same worker as MHD+ Suite's flap page. The worker holds Open and Closed by re-sending; Auto releases. The hold's
+// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap. An exhaust-pipe glyph whose flap plate is drawn in the
+// state's colour next to a small state word, two native text buttons (Open / Close toggle, Auto), and a status line.
+// The glyph turns its plate frame by frame while a request runs. The buttons drive the same worker as MHD+ Suite's
+// flap page. The worker holds Open and Closed by re-sending; Auto releases. The hold's
 // state file is read when the page gets focus and every 2 s while it is shown, so the tiles follow the real hold,
 // which also ends on its own (3 h, six failed cycles, a restart). Framework use is limited to calls the other
 // iDriveDeck plugins already make, so the imported symbols are the same.
@@ -19,6 +21,7 @@ const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the work
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
 const unsigned kPage = 100u;
 const unsigned kBeatMs = 2000u;
+const unsigned kFrameBase = 56320u;    // ten frames: plate closed (0) ... edge-on, open (9)
 }
 
 class ExhaustFlap : public bmw::PluginApp {
@@ -31,6 +34,9 @@ class ExhaustFlap : public bmw::PluginApp {
     unsigned current_;     // what the hold file says; kAuto when there is none
     bool focused_;
     unsigned beat_;        // heartbeat chain id: a tick from an earlier focus does nothing
+    unsigned frame_;       // plate angle shown while animating, 0..9
+    unsigned target_;      // where the animation is heading
+    bool settle_;          // a result came in: show the state image once the plate has arrived
 
     // The hold file's first field. No file: no hold, the DME controls the flap.
     static unsigned holdMode() {
@@ -48,10 +54,22 @@ class ExhaustFlap : public bmw::PluginApp {
                current_ == kClosed ? "Closed, held until you choose Auto. Hands back above 4000 rpm." :
                current_ == kAuto ? "Auto: the DME controls the flap." : "Hold state unknown.");
     }
-    // Toggle tile 56210 idle / 56211 showing open / 56212 showing closed; Auto tile 56213 idle / 56214 active.
+    // The glyph with the plate in the state's colour and the state word: 56310 closed, 56311 open, 56312 auto, 56313 unknown.
     void tiles() {
-        updateModel(66u, bmw::ImageID(current_ == kOpen ? 56211u : current_ == kClosed ? 56212u : 56210u));
-        updateModel(67u, bmw::ImageID(current_ == kAuto ? 56214u : 56213u));
+        updateModel(66u, bmw::ImageID(current_ == kClosed ? 56310u : current_ == kOpen ? 56311u :
+                                      current_ == kAuto ? 56312u : 56313u));
+        frame_ = target_ = frameOf(current_);
+    }
+    static unsigned frameOf(unsigned mode) { return mode == kClosed ? 0u : mode == kOpen ? 9u : 5u; }
+    bool busy() const { return pipe_ >= 0 || child_ > 0 || frame_ != target_; }
+    // One animation step per poll tick (100 ms): the plate turns toward the requested state.
+    void animate() {
+        if (frame_ == target_) {
+            if (settle_) { settle_ = false; tiles(); }
+            return;
+        }
+        frame_ += target_ > frame_ ? 1u : -1u;
+        updateModel(66u, bmw::ImageID(kFrameBase + frame_));
     }
     void refresh() {
         unsigned mode = holdMode();
@@ -81,7 +99,7 @@ class ExhaustFlap : public bmw::PluginApp {
 
     bool start(unsigned mode) {
         reap();
-        if (pipe_ >= 0 || child_ > 0) return true;   // one request at a time; the worker returns in well under a second
+        if (busy()) return true;   // one request at a time; the worker returns in well under a second
         ++generation_;
         int channel[2];
         if (pipe(channel) < 0) { status("Could not start the flap request"); return true; }
@@ -100,6 +118,8 @@ class ExhaustFlap : public bmw::PluginApp {
         pipe_ = channel[0];
         used_ = 0;
         requested_ = mode;
+        target_ = frameOf(mode);
+        settle_ = false;
         status(mode == kAuto ? "Handing the flap back to the DME..." :
                mode == kOpen ? "Opening the flap..." : "Closing the flap...");
         postPoll();
@@ -114,7 +134,7 @@ class ExhaustFlap : public bmw::PluginApp {
         focused_ = focused;
         if (!focused) return true;
         ++beat_;
-        if (pipe_ < 0 && child_ <= 0) { current_ = kUnknown; refresh(); }
+        if (!busy()) { current_ = kUnknown; refresh(); }
         postEvent(kBeat, beat_, kBeatMs);
         return true;
     }
@@ -123,7 +143,8 @@ public:
     ExhaustFlap(bmw::IDispatcher& d, bmw::BasicString<char> name, unsigned maj, unsigned min,
                 bmw::RHMIInterfaceVersion version, const bmw::Bundle& cfg, const bmw::Bundle& res)
         : PluginApp(d, name, maj, min, version, cfg, res), child_(-1), pipe_(-1),
-          generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0) {}
+          generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
+          frame_(5), target_(5), settle_(false) {}
     virtual ~ExhaustFlap() { stopWorker(); }
     virtual bool onFinalize() { stopWorker(); return true; }
     virtual bool onInit() {
@@ -148,12 +169,13 @@ public:
         if (!data.readUInt32(tag)) return false;
         if (key == kBeat) {
             if (tag != beat_ || !focused_) return true;   // an old chain, or the page is gone
-            if (pipe_ < 0 && child_ <= 0) refresh();
+            if (!busy()) refresh();
             postEvent(kBeat, beat_, kBeatMs);
             return true;
         }
         if (tag != generation_) return true;
         if (key == kClear) { stateText(); return true; }
+        animate();
         if (pipe_ >= 0) {
             ssize_t n = read(pipe_, result_ + used_, sizeof result_ - 1 - used_);
             if (n > 0) used_ += static_cast<size_t>(n);
@@ -164,19 +186,21 @@ public:
                 result_[used_] = 0;
                 if (!strncmp(result_, "Confirmed: Exhaust ", 19)) {
                     current_ = requested_;
-                    tiles();
+                    settle_ = true;   // the state image follows once the plate has turned all the way
                     status(requested_ == kAuto ? "Confirmed: the DME controls the flap again." :
                            requested_ == kOpen ? "Confirmed: open, held until Auto." :
                                                  "Confirmed: closed, held until Auto. Hands back above 4000 rpm.");
                     postEvent(kClear, generation_, 6000u);
                 } else {
                     status(used_ ? result_ : "No result from the flap worker.");
-                    current_ = kUnknown;   // the next heartbeat or focus reads the real state
+                    current_ = holdMode();   // the worker ended any earlier hold before asking
+                    target_ = frameOf(current_);
+                    settle_ = true;          // the plate turns back, then the state image returns
                 }
             }
         }
         reap();
-        if (pipe_ >= 0 || child_ > 0) postPoll();
+        if (busy()) postPoll();
         return true;
     }
 };

@@ -15,54 +15,43 @@
     <models>
       <raDataModel id="51" modelType="Richtext" />
       <imageIdModel id="65" imageId="56014" />
-      <imageIdModel id="66" imageId="56210" />
-      <imageIdModel id="67" imageId="56213" />
+      <imageIdModel id="66" imageId="56313" />
     </models>
     <hmiStates>
       <hmiState id="100" text="Exhaust Flap">
         <components>
           <image id="230" model="66">
             <properties>
-              <property id="20" value="60" />
-              <property id="21" value="120" />
-              <property id="9" value="560" />
-              <property id="10" value="220" />
+              <property id="20" value="130" />
+              <property id="21" value="90" />
+              <property id="9" value="1020" />
+              <property id="10" value="180" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>
           </image>
-          <button id="215" action="26" imageModel="65">
+          <button id="215" action="26" text="Open / Close">
             <properties>
-              <property id="20" value="60" />
-              <property id="21" value="120" />
-              <property id="9" value="560" />
-              <property id="10" value="220" />
+              <property id="20" value="130" />
+              <property id="21" value="300" />
+              <property id="9" value="480" />
+              <property id="10" value="52" />
               <property id="22" value="true" />
             </properties>
           </button>
-          <image id="231" model="67">
+          <button id="216" action="25" text="Auto">
             <properties>
-              <property id="20" value="660" />
-              <property id="21" value="120" />
-              <property id="9" value="560" />
-              <property id="10" value="220" />
-              <property id="2" value="false" />
-              <property id="3" value="true" />
-            </properties>
-          </image>
-          <button id="216" action="25" imageModel="65">
-            <properties>
-              <property id="20" value="660" />
-              <property id="21" value="120" />
-              <property id="9" value="560" />
-              <property id="10" value="220" />
+              <property id="20" value="650" />
+              <property id="21" value="300" />
+              <property id="9" value="480" />
+              <property id="10" value="52" />
               <property id="22" value="true" />
             </properties>
           </button>
           <label id="321" model="51">
             <properties>
-              <property id="20" value="35" />
-              <property id="21" value="370" />
+              <property id="20" value="130" />
+              <property id="21" value="390" />
               <property id="9" value="1020" />
               <property id="10" value="50" />
             </properties>
