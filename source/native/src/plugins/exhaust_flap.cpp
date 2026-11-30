@@ -1,7 +1,8 @@
 // Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap, laid out like iDrive 6's own mode pages (the eDRIVE mode
 // page): a coloured state title, two description lines, the buttons (Open or Close, Auto) on the left, and the car on
 // the right. When the page opens the car arrives with the HMI's dolly-zoom fade (12 frames, 80 ms each); a confirmed
-// state change fades an accent bar in under the car (6 frames); Auto fades it out again. The buttons drive the same
+// state change fades an accent bar in under the car (6 frames); Auto fades it out again. The arrival's frame count
+// and pace come from animation.txt next to the plugin, so the tool can tune them without a rebuild. The buttons drive the same
 // worker as MHD+ Suite's flap page; the hold's state file is read on focus and every 2 s while the page is shown.
 // Framework use is limited to calls the other iDriveDeck plugins already make, so the imported symbols are the same.
 #include "plugin_factory.h"
@@ -20,11 +21,12 @@ const char kGatewayFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/gateway-i
 const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the worker's hold
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
 const unsigned kPage = 100u;
-const unsigned kBeatMs = 2000u, kFrameMs = 80u;
+const unsigned kBeatMs = 2000u;
+const char kAnimFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/animation.txt";   // "frames=24 frame_ms=40"
 // image ids (ExhaustFlap_ALL_Images.zip): titles, the car's arrival, the car's states, the accent fades
 const unsigned kTitle[4] = {56342u, 56340u, 56341u, 56343u};        // auto, open, closed, unknown
 const unsigned kStill[4] = {56370u, 56371u, 56372u, 56373u};
-const unsigned kArriveFirst = 56351u, kArriveCount = 12u;
+const unsigned kArriveFirst = 56400u, kArriveMax = 48u;
 const unsigned kAccentFirst[3] = {0u, 56380u, 56386u}, kAccentCount = 6u;   // open, closed
 }
 
@@ -42,6 +44,20 @@ class ExhaustFlap : public bmw::PluginApp {
     unsigned frameId_;     // next frame to show
     int framesLeft_, step_;
     unsigned finalId_;
+    unsigned arriveCount_, frameMs_;   // from animation.txt: how many arrival frames the image zip holds, and the pace
+
+    void readAnimation() {
+        FILE* f = fopen(kAnimFile, "r");
+        char line[120];
+        unsigned frames, ms;
+        arriveCount_ = 24u; frameMs_ = 40u;
+        if (!f) return;
+        if (fgets(line, sizeof line, f) && sscanf(line, "frames=%u frame_ms=%u", &frames, &ms) == 2) {
+            if (frames >= 2u && frames <= kArriveMax) arriveCount_ = frames;
+            if (ms >= 16u && ms <= 500u) frameMs_ = ms;
+        }
+        fclose(f);
+    }
 
     static unsigned holdMode() {
         FILE* f = fopen(kHoldFile, "r");
@@ -86,7 +102,7 @@ class ExhaustFlap : public bmw::PluginApp {
         updateModel(67u, bmw::ImageID(frameId_));
         frameId_ = static_cast<unsigned>(static_cast<int>(frameId_) + step_);
         --framesLeft_;
-        postEvent(kAnim, anim_, kFrameMs);
+        postEvent(kAnim, anim_, frameMs_);
     }
     void showStill() { ++anim_; framesLeft_ = 0; updateModel(67u, bmw::ImageID(kStill[current_ & 3u])); }
     bool busy() const { return pipe_ >= 0 || child_ > 0; }
@@ -143,7 +159,8 @@ class ExhaustFlap : public bmw::PluginApp {
         if (!focused) return true;
         ++beat_;
         if (!busy()) { current_ = holdMode(); describe(); }
-        play(kArriveFirst, kArriveCount, 1, kStill[current_ & 3u]);   // the car arrives, as on the HMI's own pages
+        readAnimation();
+        play(kArriveFirst, arriveCount_, 1, kStill[current_ & 3u]);   // the car arrives, as on the HMI's own pages
         postEvent(kBeat, beat_, kBeatMs);
         return true;
     }
@@ -153,7 +170,7 @@ public:
                 bmw::RHMIInterfaceVersion version, const bmw::Bundle& cfg, const bmw::Bundle& res)
         : PluginApp(d, name, maj, min, version, cfg, res), child_(-1), pipe_(-1),
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
-          anim_(0), frameId_(0), framesLeft_(0), step_(1), finalId_(0) {}
+          anim_(0), frameId_(0), framesLeft_(0), step_(1), finalId_(0), arriveCount_(24), frameMs_(40) {}
     virtual ~ExhaustFlap() { stopWorker(); }
     virtual bool onFinalize() { stopWorker(); return true; }
     virtual bool onInit() {

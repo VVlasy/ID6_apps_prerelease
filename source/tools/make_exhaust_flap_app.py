@@ -287,10 +287,11 @@ def build_idrive(args):
     images[56341] = title_image("Closed", TITLE_BLUE, title_font)
     images[56342] = title_image("Auto", TITLE_BLUE, title_font)
     images[56343] = title_image("", TITLE_BLUE, title_font)
-    for i in range(12):                                  # 56351..56362 the arrival: dolly zoom with fade, eased
-        t = i / 11.0
+    n = max(2, min(48, args.arrival_frames))
+    for i in range(n):                                   # 56400.. the arrival: dolly zoom with fade, eased
+        t = i / (n - 1.0)
         e = t * t * (3 - 2 * t)
-        images[56351 + i] = car_frame(car, t=e, alpha=min(1.0, 0.15 + e * 1.1))
+        images[56400 + i] = car_frame(car, t=e, alpha=min(1.0, 0.15 + e * 1.1))
     images[56370] = car_frame(car)                       # auto: the car alone
     images[56371] = car_frame(car, accent=ACCENT_OPEN)
     images[56372] = car_frame(car, accent=ACCENT_CLOSED)
@@ -316,6 +317,7 @@ def main():
     parser.add_argument("--font", default="DejaVuSans-Bold.ttf")
     parser.add_argument("--layout", choices=("idrive", "glyph", "tiles2", "tiles3"), default="idrive")
     parser.add_argument("--car", type=Path, default=None, help="RGBA PNG of the car render (ideally the head unit's own); a drawn placeholder otherwise")
+    parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
     args = parser.parse_args()
     if args.layout == "idrive":
         return build_idrive(args)
