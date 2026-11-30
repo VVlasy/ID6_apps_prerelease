@@ -342,7 +342,10 @@ BW, BH = 600, 320                     # the placeholder car is drawn in these un
 RW, RH = 660, 352                     # the car image on the page (layout units)
 MARGIN = 90                           # room left of the car where an arriving car fades out before the text column; the
                                       # picture area is MARGIN + RW wide and the still car never reaches into it
-FADE, PULSE = 10, 8
+FADE, PULSE = 10, 8                   # glow images per picture: fade steps (open, closed) and breathing steps; fewer
+                                      # with --glow-steps / --breath-steps (animation.txt tells the plugin)
+ARCHIVE_LIMIT = 1000000               # bytes. The head unit shows none of an app's images when its archive is larger
+                                      # than about 1 MiB: 1,010,459 bytes worked, every archive from 1.35 MB up did not.
 FRAME_COLORS = 256                    # colours of an arrival frame (--frame-colors); fewer make the archive smaller
 ARRIVE = 12                           # arrival frames per car, 58340 + 100 * n .. (kArrive in exhaust_flap.cpp)
 BUTTON_INSET = 20                     # the focus box starts this far left of the text column
@@ -756,12 +759,20 @@ def build_rear(args):
         for identifier, image in sorted(images.items()):
             archive.writestr(f"{identifier}.png", png_bytes(image, full=identifier in photos, on_black=identifier in on_black))
     if args.settings:                                        # the page's defaults, installed as animation.txt
-        Path(args.settings).write_text("frame_ms=40 pulse=1 pulse_ms=110 arrive_ms=80 auto_off=1 arrival=0 pictures=%d "
-                                       "drive=%d reverse=%d swing=%d fade=%d\n" % ((len(cars),) + tuple(masks)))
+        # the same fade (0.4 s) and breathing loop (1.54 s) whatever the number of steps
+        Path(args.settings).write_text("frame_ms=%d pulse=1 pulse_ms=%d arrive_ms=80 auto_off=1 arrival=0 pictures=%d "
+                                       "drive=%d reverse=%d swing=%d fade=%d glow_steps=%d breath_steps=%d\n"
+                                       % ((round(400 / FADE), round(1540 / (2 * (PULSE - 1))), len(cars)) + tuple(masks)
+                                          + (FADE, PULSE)))
+    size = args.images.stat().st_size
+    if size > ARCHIVE_LIMIT and not args.oversize:
+        raise SystemExit("%s is %d bytes, over the %d the head unit is known to load (--oversize to write it anyway)"
+                         % (args.images, size, ARCHIVE_LIMIT))
     print("wrote", args.manifests / f"{NAME}.xml", args.images,
           "(%d images; pictures: %s; drive/reverse/swing/fade masks %s)" % (len(images), ", ".join(c[0] for c in cars), masks))
 
 def main():
+    global NAME, TITLE, CONNECTOR, WEIGHT, FRAME_COLORS, FADE, PULSE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifests", type=Path, default=Path(__file__).resolve().parents[1] / "native" / "manifests")
     parser.add_argument("--images", type=Path, required=True, help="output path for ExhaustFlap_ALL_Images.zip")
@@ -783,13 +794,16 @@ def main():
     parser.add_argument("--car-swing", action="append", default=None, help="for each --car: its 12 swing-in frames, or -")
     parser.add_argument("--frame-colors", type=int, default=256, help="colours per arrival frame, 2..256 (64 keeps the "
                         "archive under 4 MiB with two arrivals: v0726/v0727, at 4.03 MiB, showed no images)")
+    parser.add_argument("--glow-steps", type=int, default=FADE, help="images of the glow fading in, per state, 1..10")
+    parser.add_argument("--breath-steps", type=int, default=PULSE, help="images of the open glow breathing, 2..8")
+    parser.add_argument("--oversize", action="store_true", help="allow an image archive over ARCHIVE_LIMIT (test builds)")
     parser.add_argument("--fade", action="store_true", help="also give every picture fade-in frames (12 full-size images "
                         "each; off by default to keep the image cache small)")
     parser.add_argument("--static", action="store_true", help="no arrivals at all and no Arrival list (Exhaust Flap Classic)")
     parser.add_argument("--settings", default=None, help="write the page's default settings (animation.txt) here")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
     args = parser.parse_args()
-    global NAME, TITLE, CONNECTOR, WEIGHT, FRAME_COLORS
+    FADE, PULSE = max(1, min(10, args.glow_steps)), max(2, min(8, args.breath_steps))
     FRAME_COLORS = max(2, min(256, args.frame_colors))
     NAME = args.name or NAME
     TITLE = args.title or TITLE

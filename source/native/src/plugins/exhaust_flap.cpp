@@ -56,6 +56,9 @@ const unsigned kBeatMs = 2000u;
 // image ids (ExhaustFlap_ALL_Images.zip): one id space for all plugin apps; 58200..58699 is this app's (see the generator)
 const unsigned kTitle[4] = {58212u, 58210u, 58211u, 58213u};   // auto, open, closed, unknown
 const unsigned kNone = 58310u;                                  // the accent strip, empty
+// The glow: open fades in over the images from 58311, closed from 58321, the open glow breathes over those from 58331.
+// How many of each the archive holds comes from animation.txt (glow_steps, breath_steps; at most kFade and kPulse):
+// the head unit shows no images at all when the archive is larger than about 1 MiB, so their number is a budget.
 const unsigned kFadeFirst[3] = {0u, 58311u, 58321u}, kFade = 10u;   // open, closed: faint ... full
 const unsigned kPulseFirst = 58331u, kPulse = 8u;               // open, breathing: full ... faint
 const unsigned kCar = 58300u;                                   // the car, still
@@ -117,7 +120,7 @@ class ExhaustFlap : public bmw::PluginApp {
     bool pulsing_;
     int pulseDir_;
     unsigned pulseAt_;
-    unsigned frameMs_, pulseMs_, arriveMs_, autoOff_, pictures_, defaultStyle_;
+    unsigned frameMs_, pulseMs_, arriveMs_, autoOff_, pictures_, defaultStyle_, fade_, pulse_;
     unsigned styleMask_[4];  // per arrival style: bit n = picture n has its frames
     bool pulseOn_;
     unsigned car_;         // the picked picture, 0 = the default
@@ -144,6 +147,8 @@ class ExhaustFlap : public bmw::PluginApp {
         if (f) { if (!fgets(line, sizeof line, f)) line[0] = 0; fclose(f); }
         frameMs_ = keyValue(line, "frame_ms=", 40u, 16u, 500u);
         pulseMs_ = keyValue(line, "pulse_ms=", 110u, 30u, 1000u);
+        fade_ = keyValue(line, "glow_steps=", kFade, 1u, kFade);
+        pulse_ = keyValue(line, "breath_steps=", kPulse, 2u, kPulse);
         pulseOn_ = keyValue(line, "pulse=", 1u, 0u, 1u) == 1u;
         arriveMs_ = keyValue(line, "arrive_ms=", 80u, 16u, 500u);
         pictures_ = keyValue(line, "pictures=", 1u, 1u, kMaxCars);
@@ -289,7 +294,7 @@ class ExhaustFlap : public bmw::PluginApp {
         accent(kNone);
         tick();
     }
-    static unsigned fullOf(unsigned mode) { return mode == kOpen || mode == kClosed ? kFadeFirst[mode] + kFade - 1u : kNone; }
+    unsigned fullOf(unsigned mode) const { return mode == kOpen || mode == kClosed ? kFadeFirst[mode] + fade_ - 1u : kNone; }
     // Fade the accent from `from` (open/closed/none) to the current state: the old one out, then the new one in.
     void transition(unsigned from) {
         if (arriving_) return;   // the arrival ends with the fade from the plain car to whatever the state is then
@@ -297,10 +302,10 @@ class ExhaustFlap : public bmw::PluginApp {
         nRuns_ = run_ = frame_ = 0;
         pulsing_ = false;
         if ((from == kOpen || from == kClosed) && from != current_) {
-            Run r = {kFadeFirst[from] + kFade - 1u, kFade, -1}; runs_[nRuns_++] = r;
+            Run r = {kFadeFirst[from] + fade_ - 1u, fade_, -1}; runs_[nRuns_++] = r;
         }
         if ((current_ == kOpen || current_ == kClosed) && from != current_) {
-            Run r = {kFadeFirst[current_], kFade, 1}; runs_[nRuns_++] = r;
+            Run r = {kFadeFirst[current_], fade_, 1}; runs_[nRuns_++] = r;
         }
         tick();
     }
@@ -328,7 +333,7 @@ class ExhaustFlap : public bmw::PluginApp {
             if (!pulsing_) { pulsing_ = true; pulseAt_ = 0u; pulseDir_ = 1; }
             else {
                 accent(kPulseFirst + pulseAt_);
-                if (pulseAt_ == kPulse - 1u) pulseDir_ = -1;
+                if (pulseAt_ >= pulse_ - 1u) pulseDir_ = -1;
                 else if (pulseAt_ == 0u && pulseDir_ < 0) pulseDir_ = 1;
                 pulseAt_ = static_cast<unsigned>(static_cast<int>(pulseAt_) + pulseDir_);
             }
@@ -439,7 +444,8 @@ public:
         : PluginApp(d, name, maj, min, version, cfg, res), child_(-1), pipe_(-1),
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
-          frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pictures_(1), defaultStyle_(0), pulseOn_(true),
+          frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pictures_(1), defaultStyle_(0), fade_(kFade),
+          pulse_(kPulse), pulseOn_(true),
           car_(0), style_(0), edge_(0), arriving_(false), arriveAt_(0), resting_(true), ignition_(kIgnUnknown),
           sinceProbe_(0), pending_(0), turnOnShown_(false), clearTag_(0) {
         styleMask_[0] = styleMask_[1] = styleMask_[2] = styleMask_[3] = 0u;
