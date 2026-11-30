@@ -60,6 +60,7 @@ const unsigned kEdgeAction = 50u, kEdgeRadio = 90u;             // Left fade lis
 const unsigned kOverlayModel = 69u, kOverlay = 56015u, kBlank = 56014u;
 const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style> edge=<0|1>", written on a choice
 const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrivals, above its own id
+const unsigned kAccentModel = 72u;   // picture n's accent: model 72 + n, its own small image component (ACCENT_MODEL)
 
 // A component property at run time (1 enabled, 2 selectable, 3 visible), resolved on first use. Returns false and does
 // nothing where the framework lacks either symbol.
@@ -187,7 +188,12 @@ class ExhaustFlap : public bmw::PluginApp {
         post(bmw::Message(0x40000003u, data), delay);
     }
     void postPoll() { postEvent(kPoll, generation_, 100u); }
-    void accent(unsigned id) { updateModel(68u, bmw::ImageID(id + car_ * kCarStride)); }
+    void accent(unsigned id) { updateModel(kAccentModel + car_, bmw::ImageID(id + car_ * kCarStride)); }
+    void otherAccentsOff() {   // only the shown picture's accent component carries a glow
+        for (unsigned i = 0; i < pictures_; ++i)
+            if (i != car_) updateModel(kAccentModel + i, bmw::ImageID(kNone + i * kCarStride));
+    }
+    bool hasStyle(unsigned s) const { return s == kOff || (s < kOff && styleMask_[s] != 0u); }
     void stillCar() { updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride)); }
     unsigned arrivalStyle() const {   // the chosen style if this picture has it, else its fade, else none (kOff)
         if (style_ >= kOff) return kOff;
@@ -205,6 +211,7 @@ class ExhaustFlap : public bmw::PluginApp {
         car_ = keyValue(line, "car=", 0u, 0u, kMaxCars - 1u);
         if (car_ >= pictures_) car_ = 0u;
         style_ = keyValue(line, "arrival=", defaultStyle_, 0u, kOff);
+        if (!hasStyle(style_)) style_ = hasStyle(defaultStyle_) ? defaultStyle_ : kOff;   // a style no longer installed
         edge_ = keyValue(line, "edge=", 0u, 0u, 1u);
     }
     void saveSettings() {
@@ -214,7 +221,8 @@ class ExhaustFlap : public bmw::PluginApp {
     void radios() {   // the lists' marks
         for (unsigned i = 0; i < pictures_ && pictures_ > 1u; ++i) updateModel(kPictureRadio + i, i == car_);
         if (EXHAUST_FLAP_ARRIVAL) {   // Classic has neither the Arrival nor the Left fade list
-            for (unsigned s = 0; s < kStyles; ++s) updateModel(kStyleRadio + s, s == style_);
+            for (unsigned s = 0; s < kStyles; ++s)   // the list has the installed styles and Off
+                if (hasStyle(s)) updateModel(kStyleRadio + s, s == style_);
             for (unsigned e = 0; e < 2u; ++e) updateModel(kEdgeRadio + e, e == edge_);
             updateModel(kOverlayModel, bmw::ImageID(edge_ ? kOverlay : kBlank));
         }
@@ -234,6 +242,7 @@ class ExhaustFlap : public bmw::PluginApp {
         if (arrives()) arrivalFrame(0u);
         else stillCar();
         accent(kNone);
+        otherAccentsOff();
     }
     void arrive() {
         ++anim_;

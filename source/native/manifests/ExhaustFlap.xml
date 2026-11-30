@@ -30,12 +30,6 @@
           <hmiAction id="63" target="100" />
         </actions>
       </combinedAction>
-      <combinedAction id="44">
-        <actions>
-          <raAction id="34" />
-          <hmiAction id="64" target="100" />
-        </actions>
-      </combinedAction>
       <hmiAction id="12" target="112" />
       <combinedAction id="45">
         <actions>
@@ -47,18 +41,6 @@
         <actions>
           <raAction id="36" />
           <hmiAction id="66" target="100" />
-        </actions>
-      </combinedAction>
-      <combinedAction id="47">
-        <actions>
-          <raAction id="37" />
-          <hmiAction id="67" target="100" />
-        </actions>
-      </combinedAction>
-      <combinedAction id="48">
-        <actions>
-          <raAction id="38" />
-          <hmiAction id="68" target="100" />
         </actions>
       </combinedAction>
       <combinedAction id="49">
@@ -89,16 +71,15 @@
       <imageIdModel id="65" imageId="56014" />
       <imageIdModel id="66" imageId="56343" />
       <imageIdModel id="67" imageId="56500" />
-      <imageIdModel id="68" imageId="56510" />
+      <imageIdModel id="72" imageId="56510" />
+      <imageIdModel id="73" imageId="56610" />
+      <imageIdModel id="74" imageId="56710" />
       <imageIdModel id="69" imageId="56014" />
       <raBoolModel id="80" />
       <raBoolModel id="81" />
       <raBoolModel id="82" />
-      <raBoolModel id="83" />
       <raBoolModel id="85" />
       <raBoolModel id="86" />
-      <raBoolModel id="87" />
-      <raBoolModel id="88" />
       <raBoolModel id="89" />
       <raBoolModel id="90" />
       <raBoolModel id="91" />
@@ -173,12 +154,32 @@
               <property id="3" value="true" />
             </properties>
           </image>
-          <image id="232" model="68">
+          <image id="240" model="72">
             <properties>
-              <property id="20" value="480" />
-              <property id="21" value="36" />
-              <property id="9" value="750" />
-              <property id="10" value="352" />
+              <property id="20" value="558" />
+              <property id="21" value="49" />
+              <property id="9" value="448" />
+              <property id="10" value="277" />
+              <property id="2" value="false" />
+              <property id="3" value="true" />
+            </properties>
+          </image>
+          <image id="241" model="73">
+            <properties>
+              <property id="20" value="556" />
+              <property id="21" value="283" />
+              <property id="9" value="235" />
+              <property id="10" value="105" />
+              <property id="2" value="false" />
+              <property id="3" value="true" />
+            </properties>
+          </image>
+          <image id="242" model="74">
+            <properties>
+              <property id="20" value="560" />
+              <property id="21" value="279" />
+              <property id="9" value="197" />
+              <property id="10" value="88" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>
@@ -200,15 +201,12 @@
           <radiobutton id="400" action="41" model="80" text="Tailpipes" />
           <radiobutton id="401" action="42" model="81" text="M2 Competition 3D" />
           <radiobutton id="402" action="43" model="82" text="M2 Competition photo" />
-          <radiobutton id="403" action="44" model="83" text="BMW factory model" />
         </components>
       </hmiState>
       <hmiState id="112" parentId="100" text="Arrival">
         <components>
           <radiobutton id="420" action="45" model="85" text="Drive in" />
           <radiobutton id="421" action="46" model="86" text="Reverse in" />
-          <radiobutton id="422" action="47" model="87" text="Swing in" />
-          <radiobutton id="423" action="48" model="88" text="Fade in" />
           <radiobutton id="424" action="49" model="89" text="Off" />
         </components>
       </hmiState>

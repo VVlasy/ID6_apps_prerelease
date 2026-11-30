@@ -29,12 +29,13 @@ TILES = {56200: ("OPEN", False), 56201: ("OPEN", True), 56202: ("AUTO", False), 
 
 def png_bytes(image, full=False, on_black=False):
     """RGBA PNG with at most 256 distinct colours: the same format upstream ships, about half the bytes.
-    full=True keeps every colour (photographic images band otherwise). on_black=True: blended onto the page's black,
-    dithered to 256 colours and stored as RGB, for pictures whose transparency is a fade (an arrival frame's soft edge
-    would show steps in a 256-colour RGBA palette)."""
+    full=True keeps every colour (photographic images band otherwise). on_black=True: blended onto the page's black and
+    dithered to 256 colours, for pictures whose transparency is a fade (an arrival frame's soft edge would show steps in
+    a 256-colour RGBA palette); still stored as RGBA, opaque: v0723/v0724 stored these as RGB, a format no working
+    package had used, and lost every image."""
     if on_black:
         flat = Image.new("RGB", image.size, (0, 0, 0)); flat.paste(image.convert("RGBA"), (0, 0), image.convert("RGBA"))
-        flat = flat.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG).convert("RGB")
+        flat = flat.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG).convert("RGBA")
         buffer = BytesIO(); flat.save(buffer, format="PNG", optimize=True)
         return buffer.getvalue()
     image = image.convert("RGBA")
@@ -347,6 +348,7 @@ BUTTON_INSET = 20                     # the focus box starts this far left of th
 MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the first (kMaxCars, kCarAction in exhaust_flap.cpp)
 STYLES = ("Drive in", "Reverse in", "Swing in", "Fade in", "Off")   # arrival choices; frames +40 + 12 * style (kStyleAction 35..)
 STYLE_ACTION, PICTURE_RADIO, STYLE_RADIO = 35, 80, 85
+ACCENT_MODEL, ACCENT_COMPONENT = 72, 240   # picture n's accent: model 72 + n, image component 240 + n (kAccentModel)
 FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 50, 90, 56015    # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
 # The lists: state, OPTION entry, raAction of the first choice, its combinedAction, the hmiAction back, radio model,
 # first radiobutton id. Every id is unique across the app.
@@ -485,10 +487,15 @@ def supplied_car(path, tips_text):
     return canvas, tuple(tips), place
 
 
-def overlay_box(tips):
-    m = max(max(rx, ry) for _, _, rx, ry in tips) * 3.2
-    x0 = int(max(0, min(t[0] for t in tips) - m)); x1 = int(min(RW, max(t[0] for t in tips) + m))
-    y0 = int(max(0, min(t[1] for t in tips) - m)); y1 = int(min(RH, max(t[1] for t in tips) + m * 1.4))
+def overlay_box(tips, width=RW):
+    """The glow's box around the tailpipes (page units), as small as the glow allows: every accent image has this size,
+    and the head unit decodes all of them at start-up (v0723/v0724 grew them to the whole picture and broke the images).
+    The margins cover the glow's reach: the bloom (2.0 x the tip radius sideways, the light on the ground 2.9 x below)
+    plus three sigma of its blur (0.55 x radius); a close-up's glow reaches the rim (1 radius) plus its soft edge."""
+    r = max(max(t[2], t[3]) for t in tips)
+    side, up, down = (1.7, 1.7, 1.7) if len(tips[0]) == 8 else (3.8, 3.5, 4.8)   # from the tip's centre, in radii
+    x0 = int(max(0, min(t[0] for t in tips) - side * r)); x1 = int(min(width, max(t[0] for t in tips) + side * r + 1))
+    y0 = int(max(0, min(t[1] for t in tips) - up * r)); y1 = int(min(RH, max(t[1] for t in tips) + down * r + 1))
     return (x0, y0, x1, y1)
 
 
@@ -601,14 +608,14 @@ def build_rear(args):
                     if len(files) != ARRIVE:
                         raise SystemExit("%s: %d frames, the plugin plays exactly %d" % (fdir, len(files), ARRIVE))
                     frames[style] = [edge_fade(place(Image.open(os.path.join(fdir, f)))) for f in files]
-        if not args.static:                                  # every picture can fade in
+        if args.fade and not args.static:                    # fade frames: only on request (they cost cache space)
             fade = []
             for i in range(ARRIVE):
                 t = i / float(ARRIVE); e = t * t * (3 - 2 * t)
                 f = car.copy(); f.putalpha(car.split()[3].point(lambda v, k=0.05 + 0.95 * e: int(v * k))); fade.append(f)
             frames[3] = fade
         cars.append((names[index] if index < len(names) else path.stem, car, tips, str(path) != "drawn", frames))
-    box = (0, 0, MARGIN + RW, RH)
+    boxes = [overlay_box(c[2], MARGIN + RW) for c in cars]  # each picture's glow sits in its own small box
     CX, CY = 570 - MARGIN, 36                                                # where the picture area sits on the page
     LX = 40                                                                  # left column, as on the HMI's own pages
 
@@ -623,14 +630,20 @@ def build_rear(args):
     # OPTION menu: "Picture", "Arrival" and "Left fade" open BMW's own radio lists (the radiobutton BoostDeck's settings
     # use); a choice tells the plugin and returns to the page (a combined action), which then shows it. Left fade lays a
     # black-to-clear overlay over the picture's left part, the still and the arrival alike (the page is black there).
-    lists = {111: [c[0] for c in cars] if len(cars) > 1 else [], 112: [] if args.static else list(STYLES),
+    # the Arrival list offers the styles some picture has frames for, and Off (style index = position in STYLES)
+    have = sorted({style for c in cars for style in c[4]})
+    arrival = [] if args.static or not have else [(STYLES[x], x) for x in have] + [("Off", len(STYLES) - 1)]
+    lists = {111: [c[0] for c in cars] if len(cars) > 1 else [], 112: [a[0] for a in arrival],
              113: [] if args.static else ["Off", "On"]}
+    # each list item's offset from the list's first ids: the position, except Arrival, whose items keep their style's
+    # ids (action 35 + style, model 85 + style) whichever styles are left out
+    slots = {111: list(range(len(lists[111]))), 112: [a[1] for a in arrival], 113: list(range(len(lists[113])))}
     for action in (25, 26):
         ET.SubElement(actions, "raAction", id=str(action))
     for state, _, ra, comb, back, _, _ in LISTS:
         if not lists[state]: continue
         ET.SubElement(actions, "hmiAction", id=str(state - 100), target=str(state))   # 11, 12, 13: open the list
-        for i in range(len(lists[state])):
+        for i in slots[state]:
             combined = ET.SubElement(actions, "combinedAction", id=str(comb + i))
             inner = ET.SubElement(combined, "actions")
             ET.SubElement(inner, "raAction", id=str(ra + i))
@@ -638,12 +651,14 @@ def build_rear(args):
     models = ET.SubElement(app, "models")
     for model in (51, 52, 53, 54):
         ET.SubElement(models, "raDataModel", id=str(model), modelType="Richtext")
-    for model, image in ((65, 56014), (66, 56343), (67, 56500), (68, 56510)):
+    for model, image in ((65, 56014), (66, 56343), (67, 56500)):
         ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
+    for n in range(len(cars)):                                 # each picture's accent (ACCENT_MODEL + n), empty
+        ET.SubElement(models, "imageIdModel", id=str(ACCENT_MODEL + n), imageId=str(56510 + 100 * n))
     if lists[113]:
         ET.SubElement(models, "imageIdModel", id="69", imageId="56014")                # the Left fade overlay, off
     for state, _, _, _, _, radio, _ in LISTS:
-        for i in range(len(lists[state])): ET.SubElement(models, "raBoolModel", id=str(radio + i))
+        for i in slots[state]: ET.SubElement(models, "raBoolModel", id=str(radio + i))
     states = ET.SubElement(app, "hmiStates")
     page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
     if any(lists.values()):
@@ -663,14 +678,15 @@ def build_rear(args):
         ET.SubElement(button.find("properties"), "property", id="22", value="true")
     position(ET.SubElement(group, "label", id="321", model="51"), LX, 404, 1140, 40)
     position(ET.SubElement(group, "image", id="231", model="67"), CX, CY, MARGIN + RW, RH, artwork=True)   # the car, still
-    position(ET.SubElement(group, "image", id="232", model="68"), CX + box[0], CY + box[1],
-             box[2] - box[0], box[3] - box[1], artwork=True)                                                 # the accent over it
+    for n, box in enumerate(boxes):                          # each picture's accent over it, in that picture's box
+        position(ET.SubElement(group, "image", id=str(ACCENT_COMPONENT + n), model=str(ACCENT_MODEL + n)),
+                 CX + box[0], CY + box[1], box[2] - box[0], box[3] - box[1], artwork=True)
     if lists[113]:
         position(ET.SubElement(group, "image", id="233", model="69"), CX, CY, MARGIN + RW, RH, artwork=True)  # over both
     for state, title, _, comb, _, radio, base in LISTS:
         if not lists[state]: continue
         sub = ET.SubElement(ET.SubElement(states, "hmiState", id=str(state), parentId="100", text=title), "components")
-        for i, text in enumerate(lists[state]):
+        for i, text in zip(slots[state], lists[state]):
             ET.SubElement(sub, "radiobutton", id=str(base + i), action=str(comb + i), model=str(radio + i), text=text)
     ET.indent(doc, space="  ")
     ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
@@ -704,6 +720,7 @@ def build_rear(args):
             masks[style] |= 1 << n
         if photo:
             photos.add(56500 + o)
+        box = boxes[n]
         images[56510 + o] = accent(tips, box, "open", 0.0)
         for i in range(FADE):                                # +11..+20 open fades in, +21..+30 closed fades in
             t = (i + 1) / FADE
@@ -741,6 +758,8 @@ def main():
                         "frames (rendered with the picture's camera, same size as the picture), or - for none")
     parser.add_argument("--car-reverse", action="append", default=None, help="for each --car: its 12 reverse-in frames, or -")
     parser.add_argument("--car-swing", action="append", default=None, help="for each --car: its 12 swing-in frames, or -")
+    parser.add_argument("--fade", action="store_true", help="also give every picture fade-in frames (12 full-size images "
+                        "each; off by default to keep the image cache small)")
     parser.add_argument("--static", action="store_true", help="no arrivals at all and no Arrival list (Exhaust Flap Classic)")
     parser.add_argument("--settings", default=None, help="write the page's default settings (animation.txt) here")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
