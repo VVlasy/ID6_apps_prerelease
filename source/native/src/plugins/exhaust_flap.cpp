@@ -53,19 +53,19 @@ const unsigned kProbeOnMs = 10000u, kProbeOffMs = 4000u;     // probe again afte
 const char kTurnOn[] = "Turn on ignition";
 const unsigned kRestMs = 1500u;        // away this long, the page counts as left: the next focus plays the arrival again
 const unsigned kBeatMs = 2000u;
-// image ids (ExhaustFlap_ALL_Images.zip)
-const unsigned kTitle[4] = {56342u, 56340u, 56341u, 56343u};   // auto, open, closed, unknown
-const unsigned kNone = 56510u;                                  // the accent strip, empty
-const unsigned kFadeFirst[3] = {0u, 56511u, 56521u}, kFade = 10u;   // open, closed: faint ... full
-const unsigned kPulseFirst = 56531u, kPulse = 8u;               // open, breathing: full ... faint
-const unsigned kCar = 56500u;                                   // the car, still
+// image ids (ExhaustFlap_ALL_Images.zip): one id space for all plugin apps; 58200..58699 is this app's (see the generator)
+const unsigned kTitle[4] = {58212u, 58210u, 58211u, 58213u};   // auto, open, closed, unknown
+const unsigned kNone = 58310u;                                  // the accent strip, empty
+const unsigned kFadeFirst[3] = {0u, 58311u, 58321u}, kFade = 10u;   // open, closed: faint ... full
+const unsigned kPulseFirst = 58331u, kPulse = 8u;               // open, breathing: full ... faint
+const unsigned kCar = 58300u;                                   // the car, still
 const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // Picture list actions 31..34 (MAX_CARS, CAR_ACTION)
 const unsigned kStyleAction = 35u, kStyles = 5u, kFadeStyle = 3u, kOff = 4u;   // Arrival list 35..39: drive, reverse,
                                                                                   // swing, fade, off
 const unsigned kPictureRadio = 80u, kStyleRadio = 85u;          // the lists' raBoolModels
 const unsigned kEdgeAction = 1300u, kEdgeRadio = 90u;           // Left fade list 1300, 1301: off, on (FADE_ACTION; no
                                                                 // action may share an id with a model: v0723..v0725)
-const unsigned kOverlayModel = 69u, kOverlay = 56015u, kBlank = 56014u;
+const unsigned kOverlayModel = 69u, kOverlay = 58201u, kBlank = 58200u;
 const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style> edge=<0|1>", written on a choice
 const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrivals, above its own id
 const unsigned kAccentModel = 72u;   // picture n's accent: model 72 + n, its own small image component (ACCENT_MODEL)

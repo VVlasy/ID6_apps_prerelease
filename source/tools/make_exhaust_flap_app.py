@@ -343,13 +343,17 @@ RW, RH = 660, 352                     # the car image on the page (layout units)
 MARGIN = 90                           # room left of the car where an arriving car fades out before the text column; the
                                       # picture area is MARGIN + RW wide and the still car never reaches into it
 FADE, PULSE = 10, 8
-ARRIVE = 12                           # arrival frames per car, 56540 + 100 * n .. (kArrive in exhaust_flap.cpp)
+ARRIVE = 12                           # arrival frames per car, 58340 + 100 * n .. (kArrive in exhaust_flap.cpp)
 BUTTON_INSET = 20                     # the focus box starts this far left of the text column
 MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the first (kMaxCars, kCarAction in exhaust_flap.cpp)
 STYLES = ("Drive in", "Reverse in", "Swing in", "Fade in", "Off")   # arrival choices; frames +40 + 12 * style (kStyleAction 35..)
 STYLE_ACTION, PICTURE_RADIO, STYLE_RADIO = 35, 80, 85
 ACCENT_MODEL, ACCENT_COMPONENT = 72, 240   # picture n's accent: model 72 + n, image component 240 + n (kAccentModel)
-FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 1300, 90, 56015  # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
+FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 1300, 90, 58201  # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
+# Image ids are one space for every plugin app on the unit (each app in this repo has its own range: BoostDeck 55000..,
+# EngineCodes 56700.., LaunchDeck 57800.., WarmDeck 58100..58150). Until v0726 this page used 56014..56887: from the
+# third picture on (56700..) it took EngineCodes' ids and lost all its images. Now: 58200 blank, 58201 overlay,
+# 58210..58213 titles, picture n at 58300 + 100 n (four pictures end at 58687).
 OPTION_BUTTON = 140                   # the OPTION menu's entries: components 140, 141, 142
 # The lists: state, OPTION entry, raAction of the first choice, its combinedAction, the hmiAction back, radio model,
 # first radiobutton id. Every id must be unique across the app, whatever the element (action, model, component, state):
@@ -601,7 +605,7 @@ def build_rear(args):
     ET.ElementTree(manifest).write(args.manifests / f"{NAME}.manifest", encoding="utf-8", xml_declaration=True)
 
     # The cars: the first is the default, the others are picked from the page's OPTION menu (at most four; image ids
-    # 56500 + 100 * n). "drawn" is the generator's own placeholder coupe.
+    # 58300 + 100 * n). "drawn" is the generator's own placeholder coupe.
     paths, tip_texts = args.car or [Path("drawn")], args.tips or ["-"]
     names = args.car_name or []
     if len(tip_texts) != len(paths) or len(paths) > MAX_CARS:
@@ -665,12 +669,12 @@ def build_rear(args):
     models = ET.SubElement(app, "models")
     for model in (51, 52, 53, 54):
         ET.SubElement(models, "raDataModel", id=str(model), modelType="Richtext")
-    for model, image in ((65, 56014), (66, 56343), (67, 56500)):
+    for model, image in ((65, 58200), (66, 58213), (67, 58300)):
         ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
     for n in range(len(cars)):                                 # each picture's accent (ACCENT_MODEL + n), empty
-        ET.SubElement(models, "imageIdModel", id=str(ACCENT_MODEL + n), imageId=str(56510 + 100 * n))
+        ET.SubElement(models, "imageIdModel", id=str(ACCENT_MODEL + n), imageId=str(58310 + 100 * n))
     if lists[113]:
-        ET.SubElement(models, "imageIdModel", id="69", imageId="56014")                # the Left fade overlay, off
+        ET.SubElement(models, "imageIdModel", id="69", imageId="58200")                # the Left fade overlay, off
     for state, _, _, _, _, radio, _ in LISTS:
         for i in slots[state]: ET.SubElement(models, "raBoolModel", id=str(radio + i))
     states = ET.SubElement(app, "hmiStates")
@@ -710,7 +714,7 @@ def build_rear(args):
         title_font = ImageFont.truetype(args.font.replace("-Bold", ""), TITLE_FONT)
     except OSError:
         title_font = ImageFont.load_default(size=TITLE_FONT)
-    images = {56014: Image.new("RGBA", (1, 1))}
+    images = {58200: Image.new("RGBA", (1, 1))}
     if lists[113]:                                           # Left fade: black, clear from 150 units into the car
         ov = Image.new("L", (MARGIN + RW, 1))
         for x in range(MARGIN + RW):
@@ -718,8 +722,8 @@ def build_rear(args):
             ov.putpixel((x, 0), int(255 * (1 - a * a * (3 - 2 * a))))
         overlay = Image.new("RGBA", (MARGIN + RW, RH), (0, 0, 0, 255)); overlay.putalpha(ov.resize((MARGIN + RW, RH)))
         images[FADE_OVERLAY] = overlay
-    for identifier, text, rgb in ((56340, "Open", TITLE_OPEN), (56341, "Closed", TITLE_CLOSED), (56342, "Auto", TITLE_AUTO),
-                                  (56343, "", TITLE_AUTO)):
+    for identifier, text, rgb in ((58210, "Open", TITLE_OPEN), (58211, "Closed", TITLE_CLOSED), (58212, "Auto", TITLE_AUTO),
+                                  (58213, "", TITLE_AUTO)):
         images[identifier] = title_image(text, rgb, title_font, TITLE_SIZE)
     import math
     photos = set()
@@ -727,23 +731,26 @@ def build_rear(args):
     on_black = set()                                         # arrival frames: stored blended onto the page's black
     for n, (_, car, tips, photo, frames) in enumerate(cars):  # car n: its image and accents 100 * n above car 0's
         o = 100 * n
-        images[56500 + o] = car
+        images[58300 + o] = car
         for style, fr in frames.items():                     # +40 + 12 * style: drive, reverse, swing, fade
             for i, frame in enumerate(fr):
-                images[56540 + o + ARRIVE * style + i] = frame
-                on_black.add(56540 + o + ARRIVE * style + i)
+                images[58340 + o + ARRIVE * style + i] = frame
+                on_black.add(58340 + o + ARRIVE * style + i)
             masks[style] |= 1 << n
         if photo:
-            photos.add(56500 + o)
+            photos.add(58300 + o)
         box = boxes[n]
-        images[56510 + o] = accent(tips, box, "open", 0.0)
+        images[58310 + o] = accent(tips, box, "open", 0.0)
         for i in range(FADE):                                # +11..+20 open fades in, +21..+30 closed fades in
             t = (i + 1) / FADE
             e = t * t * (3 - 2 * t)
-            images[56511 + o + i] = accent(tips, box, "open", e)
-            images[56521 + o + i] = accent(tips, box, "closed", e)
+            images[58311 + o + i] = accent(tips, box, "open", e)
+            images[58321 + o + i] = accent(tips, box, "closed", e)
         for i in range(PULSE):                               # +31..+38: the open glow breathing, played back and forth
-            images[56531 + o + i] = accent(tips, box, "open", 1.0, pulse=0.72 + 0.28 * math.cos(math.pi * i / (PULSE - 1)))
+            images[58331 + o + i] = accent(tips, box, "open", 1.0, pulse=0.72 + 0.28 * math.cos(math.pi * i / (PULSE - 1)))
+    outside = [i for i in images if not 58200 <= i <= 58699]
+    if outside:
+        raise SystemExit("image ids outside this app's range 58200..58699: %s" % outside[:5])
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
         for identifier, image in sorted(images.items()):
             archive.writestr(f"{identifier}.png", png_bytes(image, full=identifier in photos, on_black=identifier in on_black))
