@@ -329,7 +329,7 @@ static const char *self_path(const char *argv0, char *buf, size_t cap) {
 int main(int argc, char **argv) {
     const char *host = 0, *self, *text;
     unsigned port = 6801, mode = 3, want, negative = 0, period_ms = HOLD_PERIOD_MS;
-    int i, transport = DIAG_AUTO, once = 0, cycle = 0, guard = 0, form = 0, result = -1, rpm = -1, hold_fd = -1;
+    int i, transport = DIAG_AUTO, once = 0, cycle = 0, guard = 0, form = 0, result = -1, rpm = -1, hold_fd = -1, readback = 0;
     pid_t hold_pid = -1;
     char selfbuf[512], line[160];
     struct diag_link link;
@@ -345,12 +345,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--cycle")) cycle = once = 1;              /* one hold cycle: one line, no hold */
         else if (!strcmp(argv[i], "--guard")) guard = 1;                     /* with --cycle: auto above RPM_GUARD_ON */
         else if (!strcmp(argv[i], "--form") && i+1 < argc) form = (int)number(argv[++i], 0, 2);
+        else if (!strcmp(argv[i], "--read")) readback = 1;                   /* print 22 60FD as the DME answers it */
         else if (!strcmp(argv[i], "--transport") && i+1 < argc && !strcmp(argv[i+1], "hsfz")) {
             transport = DIAG_HSFZ; ++i;
         } else if (!strcmp(argv[i], "--transport") && i+1 < argc && !strcmp(argv[i+1], "most")) {
             transport = DIAG_MOST; ++i;
         } else return 2;
     }
+    if (readback) mode = 0;   /* no request is sent; --flap is not needed */
     if (mode == 3 || (!host && transport == DIAG_HSFZ)) return 2;
     want = mode;
     diag_link_signals();
@@ -361,6 +363,27 @@ int main(int argc, char **argv) {
     cfg.kind = DIAG_ONESHOT;
     cfg.dsi_name = "exhaustflap";
 
+    if (readback) {
+        /* A read-back probe: what does 22 60FD say right now? Leaves any hold alone. */
+        const unsigned char req[] = {0x22, 0x60, 0xfd}, ok[] = {0x62, 0x60, 0xfd};
+        unsigned char reply[64];
+        int n;
+        diag_link_init(&link, &cfg);
+        if (!diag_link_reserve_oneshot(&link)) { puts("Diagnostics busy. Wait a moment and try again."); return 0; }
+        if (!diag_link_up(&link)) puts("Diagnostic gateway unavailable");
+        else {
+            n = diag_link_request(&link, 0x12, req, sizeof req, ok, sizeof ok, reply, sizeof reply, 1600, &negative);
+            if (n >= 3) {
+                printf("read 60FD:");
+                for (i = 0; i < n; ++i) printf(" %02X", reply[i]);
+                putchar('\n');
+            } else if (n == -2) printf("read 60FD refused by DME (NRC %02X)\n", negative);
+            else puts("read 60FD: no DME reply");
+        }
+        result_done();
+        diag_link_close(&link);
+        return 0;
+    }
     if (!cycle) {
         /* Any press ends the previous hold first, so the request below is the only one in flight. */
         stop_existing_hold();

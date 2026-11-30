@@ -106,22 +106,33 @@ STATES = {56310: ("closed", "CLOSED", BLUE, 0), 56311: ("open", "OPEN", ORANGE, 
           56312: ("auto", "AUTO", WHITE, 50), 56313: ("unknown", "", DIM, 50)}
 
 
-def glyph(angle, plate_rgb, word, word_rgb, caption, font, small, waves=False):
-    """Exhaust pipe end seen from behind: a ring, the flap plate inside it at `angle` (0 closed, 90 edge-on = open)."""
-    import math
+def glyph(progress, word, word_rgb, caption, font, small, wave_rgb=ORANGE, closed_fill=None, ring_rgb=(215, 215, 220)):
+    """BMW's M Sound Control pictogram, redrawn: sound arcs on the left, the tailpipe opening as a double ring, the pipe
+    body running to the right. progress 0..1 fades the three arcs in from the pipe outward (0 = none, 1 = all three);
+    closed_fill fills the opening (the flap shuts the pipe)."""
     scale = 4
     img = Image.new("RGBA", (GW * scale, GH * scale))
     draw = ImageDraw.Draw(img)
-    cx, cy, r = 110 * scale, 90 * scale, 68 * scale
-    draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(18, 18, 20, 255), outline=(205, 205, 210, 255), width=7 * scale)
-    half = max(3 * scale, int((r - 12 * scale) * math.cos(math.radians(angle))))
-    draw.ellipse((cx - half, cy - (r - 12 * scale), cx + half, cy + (r - 12 * scale)), fill=(*plate_rgb, 255))
-    draw.line((cx, cy - r + 7 * scale, cx, cy + r - 7 * scale), fill=(120, 120, 124, 255), width=2 * scale)   # hinge
-    if waves:
-        for i, alpha in enumerate((230, 160, 90)):
-            x = cx + r + (18 + i * 22) * scale
-            draw.arc((x - 40 * scale, cy - (40 + i * 10) * scale, x + 40 * scale, cy + (40 + i * 10) * scale),
-                     start=-38, end=38, fill=(*ORANGE, alpha), width=5 * scale)
+    cx, cy = 150 * scale, 92 * scale          # centre of the opening
+    rx, ry = 20 * scale, 44 * scale           # the opening in perspective
+    w = 6 * scale
+    # pipe body: a slightly slanted tube from the opening to the right, dark fill, light edges
+    body = [(cx, cy - ry), (cx + 120 * scale, cy - ry + 12 * scale), (cx + 120 * scale, cy + ry - 4 * scale), (cx, cy + ry)]
+    draw.polygon(body, fill=(28, 28, 32, 255))
+    draw.line(body[0:2], fill=(*ring_rgb, 255), width=w)
+    draw.line(body[2:4], fill=(*ring_rgb, 255), width=w)
+    draw.line((body[1], body[2]), fill=(*ring_rgb, 255), width=w)
+    # the opening: outer ring, inner ring (double-wall tip); filled when closed
+    draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=(*closed_fill, 255) if closed_fill else (12, 12, 14, 255),
+                 outline=(*ring_rgb, 255), width=w)
+    draw.ellipse((cx - rx * 0.62, cy - ry * 0.66, cx + rx * 0.62, cy + ry * 0.66),
+                 outline=(*ring_rgb, 255) if not closed_fill else (*closed_fill, 255), width=4 * scale)
+    # sound arcs, fading in from the pipe outward
+    for k in range(3):
+        alpha = max(0.0, min(1.0, (progress - k / 3.0) * 3.0))
+        if alpha <= 0: continue
+        r = (46 + k * 20) * scale
+        draw.arc((cx - r, cy - r, cx + r, cy + r), start=150, end=210, fill=(*wave_rgb, int(255 * alpha)), width=w)
     img = img.resize((GW, GH), Image.LANCZOS)
     draw = ImageDraw.Draw(img)
     if word:
@@ -171,6 +182,8 @@ def main():
         ET.SubElement(actions, "raAction", id=str(action))
     models = ET.SubElement(app, "models")
     ET.SubElement(models, "raDataModel", id="51", modelType="Richtext")
+    if args.tiles == 0:
+        ET.SubElement(models, "raDataModel", id="52", modelType="Richtext")   # the toggle button's text
     if args.tiles == 3:
         tiles = ((52, 130, W, H, 26), (384, 130, W, H, 25), (716, 130, W, H, 27))   # Open, Auto, Closed as on MHD+ Suite's page
         resting = (56200, 56202, 56204)
@@ -193,8 +206,9 @@ def main():
     if not tiles:
         # the glyph image across the top, two native text buttons (the HMI draws them and their focus) below, status line last
         position(ET.SubElement(group, "image", id="230", model="66"), 130, 90, GW, GH, artwork=True)
-        for index, (x, w, action, text) in enumerate(((130, 480, 26, "Open / Close"), (650, 480, 25, "Auto"))):
+        for index, (x, w, action, text) in enumerate(((130, 480, 26, "Open"), (650, 480, 25, "Auto"))):
             button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text=text)
+            if index == 0: button.set("model", "52")   # the plugin writes Open or Close into it
             position(button, x, 300, w, 52)
             ET.SubElement(button.find("properties"), "property", id="22", value="true")   # bookmarkable
     position(ET.SubElement(group, "label", id="321", model="51"), 35 if tiles else 130, 370 if tiles else 390, 1020, 50)
@@ -222,12 +236,16 @@ def main():
                 word_font = ImageFont.load_default(size=58)
             captions = {"closed": "held until Auto  \u00b7  hands back above 4000 rpm", "open": "held until Auto",
                         "auto": "the DME decides", "unknown": "reading the flap state"}
-            images = {}
-            for identifier, (state, word, rgb, angle) in STATES.items():
-                images[identifier] = glyph(angle, rgb if state != "unknown" else DIM, word, rgb, captions[state],
-                                           word_font, small, waves=(state == "open"))
-            for i in range(10):   # 56320 closed ... 56329 open: the plate turning, no word; the status line talks meanwhile
-                images[56320 + i] = glyph(i * 10, WHITE, "", WHITE, "", word_font, small)
+            images = {
+                56310: glyph(0.0, "CLOSED", BLUE, captions["closed"], word_font, small, closed_fill=BLUE),
+                56311: glyph(1.0, "OPEN", ORANGE, captions["open"], word_font, small, wave_rgb=ORANGE),
+                56312: glyph(0.34, "AUTO", WHITE, captions["auto"], word_font, small, wave_rgb=(170, 170, 176)),
+                56313: glyph(0.0, "", DIM, captions["unknown"], word_font, small, ring_rgb=DIM),
+            }
+            for i in range(10):   # 56320 closed ... 56329 open: the arcs come in, the opening clears; no word meanwhile
+                p = i / 9.0
+                fill = tuple(int(c) for c in BLUE) if p < 0.34 else None
+                images[56320 + i] = glyph(p, "", WHITE, "", word_font, small, wave_rgb=WHITE, closed_fill=fill)
         images[56014] = Image.new("RGBA", (1, 1))
         for identifier, image in sorted(images.items()):
             buffer = BytesIO()

@@ -14,6 +14,7 @@
     </actions>
     <models>
       <raDataModel id="51" modelType="Richtext" />
+      <raDataModel id="52" modelType="Richtext" />
       <imageIdModel id="65" imageId="56014" />
       <imageIdModel id="66" imageId="56313" />
     </models>
@@ -30,7 +31,7 @@
               <property id="3" value="true" />
             </properties>
           </image>
-          <button id="215" action="26" text="Open / Close">
+          <button id="215" action="26" text="Open" model="52">
             <properties>
               <property id="20" value="130" />
               <property id="21" value="300" />

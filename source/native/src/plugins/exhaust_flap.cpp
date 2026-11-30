@@ -1,6 +1,6 @@
-// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap. An exhaust-pipe glyph whose flap plate is drawn in the
-// state's colour next to a small state word, two native text buttons (Open / Close toggle, Auto), and a status line.
-// The glyph turns its plate frame by frame while a request runs. The buttons drive the same worker as MHD+ Suite's
+// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap. A tailpipe glyph after BMW's M Sound Control pictogram,
+// its sound arcs lit in the state's colour next to a small state word, two native text buttons (Open or Close, and
+// Auto), and a status line. The arcs come in or go out frame by frame while a request runs. The buttons drive the same worker as MHD+ Suite's
 // flap page. The worker holds Open and Closed by re-sending; Auto releases. The hold's
 // state file is read when the page gets focus and every 2 s while it is shown, so the tiles follow the real hold,
 // which also ends on its own (3 h, six failed cycles, a restart). Framework use is limited to calls the other
@@ -21,7 +21,7 @@ const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the work
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
 const unsigned kPage = 100u;
 const unsigned kBeatMs = 2000u;
-const unsigned kFrameBase = 56320u;    // ten frames: plate closed (0) ... edge-on, open (9)
+const unsigned kFrameBase = 56320u;    // ten frames: closed, arcs off (0) ... open, three arcs (9)
 }
 
 class ExhaustFlap : public bmw::PluginApp {
@@ -58,6 +58,7 @@ class ExhaustFlap : public bmw::PluginApp {
     void tiles() {
         updateModel(66u, bmw::ImageID(current_ == kClosed ? 56310u : current_ == kOpen ? 56311u :
                                       current_ == kAuto ? 56312u : 56313u));
+        updateModel(52u, bmw::BasicString<char>(current_ == kOpen ? "Close" : "Open"));   // the toggle button's text
         frame_ = target_ = frameOf(current_);
     }
     static unsigned frameOf(unsigned mode) { return mode == kClosed ? 0u : mode == kOpen ? 9u : 5u; }
