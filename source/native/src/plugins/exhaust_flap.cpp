@@ -7,6 +7,16 @@
 // page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out.
 // Framework use is limited to calls the other iDriveDeck plugins already make; setProperty and Parcel(bool), which only
 // the entrynav BoostDeck uses, are looked up at run time, so a framework without them still loads the plugin.
+// The same source builds Exhaust Flap Classic: -DEXHAUST_FLAP_APP='"ExhaustFlapClassic"' -DEXHAUST_FLAP_ARRIVAL=0, the
+// page with the still car and no arrival. Everything but pluginAppInfo has internal linkage, so the two libraries in one
+// HMI process cannot bind to each other's code.
+#ifndef EXHAUST_FLAP_APP
+#define EXHAUST_FLAP_APP "ExhaustFlap"
+#endif
+#ifndef EXHAUST_FLAP_ARRIVAL
+#define EXHAUST_FLAP_ARRIVAL 1
+#endif
+#define EXHAUST_FLAP_DIR "/var/opt/hmi/data/ID5/Plugins/" EXHAUST_FLAP_APP
 #include "plugin_factory.h"
 #include "diagnostic_worker.h"
 #include "diagnostic_gateway.h"
@@ -21,11 +31,11 @@ const unsigned kClear = 0x45584843u;   // 'EXHC'
 const unsigned kBeat = 0x45584842u;    // 'EXHB'
 const unsigned kAnim = 0x45584841u;    // 'EXHA'
 const unsigned kRest = 0x45584852u;    // 'EXHR'
-const char kWorker[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/exhaust-flap-worker-qnx";
-const char kGatewayFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/gateway-ip.txt";
+const char kWorker[] = EXHAUST_FLAP_DIR "/exhaust-flap-worker-qnx";
+const char kGatewayFile[] = EXHAUST_FLAP_DIR "/gateway-ip.txt";
 // "frame_ms=40 pulse=1 pulse_ms=110 arrive=1 arrive_ms=80 auto_off=1"; auto_off: 0 leave the Auto button, 1 grey it out
 // in Auto, 2 hide it in Auto
-const char kAnimFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/animation.txt";
+const char kAnimFile[] = EXHAUST_FLAP_DIR "/animation.txt";
 const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the worker's hold
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
 const unsigned kPage = 100u;
@@ -68,7 +78,6 @@ bool setBoolProperty(bmw::PluginApp* app, unsigned component, unsigned property,
     return true;
 }
 struct Run { unsigned first; unsigned count; int step; };
-}
 
 class ExhaustFlap : public bmw::PluginApp {
     pid_t child_;
@@ -106,7 +115,7 @@ class ExhaustFlap : public bmw::PluginApp {
         pulseMs_ = keyValue(line, "pulse_ms=", 110u, 30u, 1000u);
         pulseOn_ = keyValue(line, "pulse=", 1u, 0u, 1u) == 1u;
         arriveMs_ = keyValue(line, "arrive_ms=", 80u, 16u, 500u);
-        arriveOn_ = keyValue(line, "arrive=", 1u, 0u, 1u) == 1u;
+        arriveOn_ = EXHAUST_FLAP_ARRIVAL && keyValue(line, "arrive=", 1u, 0u, 1u) == 1u;
         autoOff_ = keyValue(line, "auto_off=", 1u, 0u, 2u);
     }
 
@@ -366,8 +375,9 @@ public:
         return true;
     }
 };
+}   // namespace
 
 extern "C" {
-PluginAppInfo pluginAppInfo = {1, "ExhaustFlap", "owner-development", 1,
+PluginAppInfo pluginAppInfo = {1, EXHAUST_FLAP_APP, "owner-development", 1,
                                create_app<ExhaustFlap>, destroy_app};
 }

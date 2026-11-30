@@ -557,7 +557,7 @@ def build_rear(args):
     for identifier, text, rgb in ((56340, "Open", TITLE_OPEN), (56341, "Closed", TITLE_CLOSED), (56342, "Auto", TITLE_AUTO),
                                   (56343, "", TITLE_AUTO)):
         images[identifier] = title_image(text, rgb, title_font, TITLE_SIZE)
-    for i in range(ARRIVE):                                  # 56400..56411: the car arrives; 56500 itself is the last step
+    for i in range(0 if args.no_arrival else ARRIVE):        # 56400..56411: the car arrives; 56500 itself is the last step
         images[56400 + i] = arrival_frame(car, i / ARRIVE)
     images[56510] = accent(tips, box, "open", 0.0)
     for i in range(FADE):                                    # 56511..56520 open fades in, 56521..56530 closed fades in
@@ -587,6 +587,8 @@ def main():
     parser.add_argument("--tips", default=None, help="with --car: tailpipe centres and radii in the supplied image, "
                         "normalised 0..1 as x,y,r;x,y,r;... (r relative to the image width)")
     parser.add_argument("--car", type=Path, default=None, help="RGBA PNG of the car render (ideally the head unit's own); a drawn placeholder otherwise")
+    parser.add_argument("--no-arrival", action="store_true", help="rear layout: no arrival frames (a plugin built with "
+                        "EXHAUST_FLAP_ARRIVAL=0, such as Exhaust Flap Classic)")
     parser.add_argument("--arrival-frames", type=int, default=24, help="frames of the car's arrival (ids 56400.., at most 48); the plugin reads the count and the frame time from animation.txt")
     args = parser.parse_args()
     global NAME, TITLE, CONNECTOR, WEIGHT
