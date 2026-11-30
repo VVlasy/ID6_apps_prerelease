@@ -1,13 +1,16 @@
-// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap, laid out like iDrive 6's own mode pages: a blue state title,
-// two description lines and the buttons (Open or Close, Auto) on the left, the car seen from behind on the right. The
-// car is one still image; a transparent strip over its tailpipes carries the accent: the bores glow warm and breathe
-// while the flap is held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. Accents fade
-// in over 10 frames, a change fades the old one out first. Pace from animation.txt next to the plugin. The buttons drive
-// the same worker as MHD+ Suite's flap page; the hold's state file is read on focus and every 2 s while shown.
-// Framework use is limited to calls the other iDriveDeck plugins already make, so the imported symbols are the same.
+// Standalone Exhaust Flap menu: My Vehicle -> Exhaust Flap, laid out like iDrive 6's own mode pages: the state title in
+// its colour (orange Open, blue Closed, grey Auto), two description lines and the buttons (Open or Close, Auto) on the
+// left, the car seen from behind on the right. When the page comes up the car arrives (12 frames, dolly zoom with fade),
+// then the accent fades in on a transparent strip over its tailpipes: the bores glow warm and breathe while the flap is
+// held open, take a cool blue rim while it is held closed, and stay plain metal in Auto. A change fades the old accent out
+// first. Pace and switches from animation.txt next to the plugin. The buttons drive the same worker as MHD+ Suite's flap
+// page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out.
+// Framework use is limited to calls the other iDriveDeck plugins already make; setProperty and Parcel(bool), which only
+// the entrynav BoostDeck uses, are looked up at run time, so a framework without them still loads the plugin.
 #include "plugin_factory.h"
 #include "diagnostic_worker.h"
 #include "diagnostic_gateway.h"
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -17,18 +20,53 @@ const unsigned kPoll = 0x45584850u;    // 'EXHP', private to this app
 const unsigned kClear = 0x45584843u;   // 'EXHC'
 const unsigned kBeat = 0x45584842u;    // 'EXHB'
 const unsigned kAnim = 0x45584841u;    // 'EXHA'
+const unsigned kRest = 0x45584852u;    // 'EXHR'
 const char kWorker[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/exhaust-flap-worker-qnx";
 const char kGatewayFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/gateway-ip.txt";
-const char kAnimFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/animation.txt";   // "frame_ms=40 pulse=1 pulse_ms=110"
+// "frame_ms=40 pulse=1 pulse_ms=110 arrive=1 arrive_ms=80 auto_off=1"; auto_off: 0 leave the Auto button, 1 grey it out
+// in Auto, 2 hide it in Auto
+const char kAnimFile[] = "/var/opt/hmi/data/ID5/Plugins/ExhaustFlap/animation.txt";
 const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";   // written by the worker's hold
 enum { kAuto = 0, kOpen = 1, kClosed = 2, kUnknown = 3 };
 const unsigned kPage = 100u;
+const unsigned kAutoButton = 216u;
+const unsigned kRestMs = 1500u;        // away this long, the page counts as left: the next focus plays the arrival again
 const unsigned kBeatMs = 2000u;
 // image ids (ExhaustFlap_ALL_Images.zip)
 const unsigned kTitle[4] = {56342u, 56340u, 56341u, 56343u};   // auto, open, closed, unknown
 const unsigned kNone = 56510u;                                  // the accent strip, empty
 const unsigned kFadeFirst[3] = {0u, 56511u, 56521u}, kFade = 10u;   // open, closed: faint ... full
 const unsigned kPulseFirst = 56531u, kPulse = 8u;               // open, breathing: full ... faint
+const unsigned kCar = 56500u;                                   // the car, still
+const unsigned kArriveFirst = 56400u, kArrive = 12u;            // the arrival: far and faint ... nearly in place
+
+// A component property at run time (1 enabled, 2 selectable, 3 visible), resolved on first use. Returns false and does
+// nothing where the framework lacks either symbol.
+bool setBoolProperty(bmw::PluginApp* app, unsigned component, unsigned property, bool value) {
+    typedef void (*Construct)(bmw::Parcel*, bool);
+    typedef void (*Set)(bmw::PluginApp*, unsigned, unsigned, const bmw::Parcel&);
+    static Construct construct = 0;
+    static Set set = 0;
+    static int found = 0;   // 0 not looked up, 1 found, -1 missing
+    if (!found) {
+        const char ctorName[] = "_ZN3bmw6ParcelC1Eb", setName[] = "_ZN3bmw9PluginApp11setPropertyEjjRKNS_6ParcelE";
+        void* c = dlsym(RTLD_DEFAULT, ctorName);
+        void* s = dlsym(RTLD_DEFAULT, setName);
+        if (!c || !s) {   // a framework the HMI loaded privately: the plugin's own reference to it, already in memory
+            void* framework = dlopen("libAppFramework.A.so", RTLD_LAZY);
+            if (framework) { c = dlsym(framework, ctorName); s = dlsym(framework, setName); }
+        }
+        found = c && s ? 1 : -1;
+        if (found > 0) { memcpy(&construct, &c, sizeof c); memcpy(&set, &s, sizeof s); }
+    }
+    if (found < 0) return false;
+    union { unsigned raw[5]; double align; } storage;   // sizeof(bmw::Parcel) == 20
+    bmw::Parcel* parcel = reinterpret_cast<bmw::Parcel*>(&storage);
+    construct(parcel, value);
+    set(app, component, property, *parcel);
+    parcel->~Parcel();
+    return true;
+}
 struct Run { unsigned first; unsigned count; int step; };
 }
 
@@ -48,8 +86,11 @@ class ExhaustFlap : public bmw::PluginApp {
     bool pulsing_;
     int pulseDir_;
     unsigned pulseAt_;
-    unsigned frameMs_, pulseMs_;
-    bool pulseOn_;
+    unsigned frameMs_, pulseMs_, arriveMs_, autoOff_;
+    bool pulseOn_, arriveOn_;
+    bool arriving_;        // the car is still arriving; the accent waits for it
+    unsigned arriveAt_;
+    bool resting_;         // the page was left: the car stands at the arrival's first frame
 
     static unsigned keyValue(const char* line, const char* key, unsigned fallback, unsigned lo, unsigned hi) {
         const char* at = strstr(line, key);
@@ -64,6 +105,9 @@ class ExhaustFlap : public bmw::PluginApp {
         frameMs_ = keyValue(line, "frame_ms=", 40u, 16u, 500u);
         pulseMs_ = keyValue(line, "pulse_ms=", 110u, 30u, 1000u);
         pulseOn_ = keyValue(line, "pulse=", 1u, 0u, 1u) == 1u;
+        arriveMs_ = keyValue(line, "arrive_ms=", 80u, 16u, 500u);
+        arriveOn_ = keyValue(line, "arrive=", 1u, 0u, 1u) == 1u;
+        autoOff_ = keyValue(line, "auto_off=", 1u, 0u, 2u);
     }
 
     static unsigned holdMode() {
@@ -77,16 +121,32 @@ class ExhaustFlap : public bmw::PluginApp {
     }
     void status(const char* value) { updateModel(51u, bmw::BasicString<char>(value)); }
     void describe() {
-        const char* line1 = current_ == kOpen ? "Exhaust flap held open." :
-                            current_ == kClosed ? "Exhaust flap held closed." :
-                            current_ == kAuto ? "Engine control decides." : "Reading the flap state.";
-        const char* line2 = current_ == kOpen ? "Full sound at every load." :
-                            current_ == kClosed ? "Handed back above 4000 rpm." :
-                            current_ == kAuto ? "The flap follows load and drive mode." : "";
+        const char* line1 = current_ == kOpen ? "Flap held open." :
+                            current_ == kClosed ? "Flap held closed." :
+                            current_ == kAuto ? "The DME decides." : "Reading the flap...";
+        const char* line2 = current_ == kOpen ? "Full sound at any load." :
+                            current_ == kClosed ? "Released above 4000 rpm." :
+                            current_ == kAuto ? "Follows load and mode." : "";
         updateModel(66u, bmw::ImageID(kTitle[current_ & 3u]));
         updateModel(53u, bmw::BasicString<char>(line1));
         updateModel(54u, bmw::BasicString<char>(line2));
         updateModel(52u, bmw::BasicString<char>(current_ == kOpen ? "Close" : "Open"));
+        autoButton();
+    }
+    // In Auto the Auto button has nothing to do: greyed out (auto_off=1) or hidden (auto_off=2). Only while the page is
+    // shown, so a framework that misbehaves on it can be switched off in animation.txt before the page is opened again.
+    void autoButton() {
+        if (!focused_ || !autoOff_) return;
+        const bool inAuto = current_ == kAuto;
+        if (autoOff_ == 1u) {
+            setBoolProperty(this, kAutoButton, 1u, !inAuto);
+            setBoolProperty(this, kAutoButton, 2u, !inAuto);
+            setBoolProperty(this, kAutoButton, 3u, true);
+        } else {
+            setBoolProperty(this, kAutoButton, 1u, true);
+            setBoolProperty(this, kAutoButton, 2u, true);
+            setBoolProperty(this, kAutoButton, 3u, !inAuto);
+        }
     }
     void postEvent(unsigned key, unsigned tag, unsigned delay) {
         bmw::Parcel data;
@@ -96,9 +156,29 @@ class ExhaustFlap : public bmw::PluginApp {
     }
     void postPoll() { postEvent(kPoll, generation_, 100u); }
     void accent(unsigned id) { updateModel(68u, bmw::ImageID(id)); }
+    void car(unsigned id) { updateModel(67u, bmw::ImageID(id)); }
+    void rest() {   // the page is gone: the car back to the start of its arrival, no accent
+        ++anim_;   // ends a fade still running
+        nRuns_ = run_ = frame_ = 0;
+        pulsing_ = false;
+        resting_ = true;
+        arriving_ = false;
+        car(arriveOn_ ? kArriveFirst : kCar);
+        accent(kNone);
+    }
+    void arrive() {
+        ++anim_;
+        nRuns_ = run_ = frame_ = 0;
+        pulsing_ = false;
+        arriving_ = true;
+        arriveAt_ = 0;
+        accent(kNone);
+        tick();
+    }
     static unsigned fullOf(unsigned mode) { return mode == kOpen || mode == kClosed ? kFadeFirst[mode] + kFade - 1u : kNone; }
     // Fade the accent from `from` (open/closed/none) to the current state: the old one out, then the new one in.
     void transition(unsigned from) {
+        if (arriving_) return;   // the arrival ends with the fade from the plain car to whatever the state is then
         ++anim_;
         nRuns_ = run_ = frame_ = 0;
         pulsing_ = false;
@@ -111,6 +191,17 @@ class ExhaustFlap : public bmw::PluginApp {
         tick();
     }
     void tick() {
+        if (arriving_) {
+            if (arriveAt_ < kArrive) {
+                car(kArriveFirst + arriveAt_++);
+                postEvent(kAnim, anim_, arriveMs_);
+                return;
+            }
+            arriving_ = false;
+            car(kCar);
+            transition(kAuto);
+            return;
+        }
         if (run_ < nRuns_) {
             const Run& r = runs_[run_];
             accent(static_cast<unsigned>(static_cast<int>(r.first) + r.step * static_cast<int>(frame_)));
@@ -182,12 +273,24 @@ class ExhaustFlap : public bmw::PluginApp {
         bool focused;
         if (!payload.readBool(focused)) return true;
         focused_ = focused;
-        if (!focused) return true;
         ++beat_;
-        if (!busy()) { current_ = holdMode(); describe(); }
+        if (!focused) {   // a popup also takes the focus: only after kRestMs away does the car go back to its start
+            postEvent(kRest, beat_, kRestMs);
+            return true;
+        }
         readAnimation();
-        accent(kNone);
-        transition(kAuto);   // the page opens on the plain car, then the state's accent fades in
+        if (!busy()) current_ = holdMode();
+        describe();
+        if (resting_) {
+            resting_ = false;
+            if (arriveOn_) arrive();
+            else { accent(kNone); car(kCar); transition(kAuto); }   // the plain car, then the state's accent fades in
+        } else if (arriving_) {
+            ++anim_;   // back within kRestMs: carry on where it stopped, on a fresh chain
+            tick();
+        } else {
+            transition(current_);   // back from a popup: no fade, the open glow breathes again
+        }
         postEvent(kBeat, beat_, kBeatMs);
         return true;
     }
@@ -198,7 +301,8 @@ public:
         : PluginApp(d, name, maj, min, version, cfg, res), child_(-1), pipe_(-1),
           generation_(0), used_(0), requested_(kAuto), current_(kUnknown), focused_(false), beat_(0),
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
-          frameMs_(40), pulseMs_(110), pulseOn_(true) {}
+          frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pulseOn_(true), arriveOn_(true),
+          arriving_(false), arriveAt_(0), resting_(true) {}
     virtual ~ExhaustFlap() { stopWorker(); }
     virtual bool onFinalize() { stopWorker(); return true; }
     virtual bool onInit() {
@@ -215,14 +319,17 @@ public:
         current_ = holdMode();
         describe();
         status("");
-        accent(kNone);
+        readAnimation();
+        rest();
         if (child_ > 0) postPoll();
         return true;
     }
     virtual bool invokeDataUpdate(unsigned key, const bmw::Parcel& data) {
-        if (key != kPoll && key != kClear && key != kBeat && key != kAnim) return PluginApp::invokeDataUpdate(key, data);
+        if (key != kPoll && key != kClear && key != kBeat && key != kAnim && key != kRest)
+            return PluginApp::invokeDataUpdate(key, data);
         unsigned tag;
         if (!data.readUInt32(tag)) return false;
+        if (key == kRest) { if (tag == beat_ && !focused_) rest(); return true; }
         if (key == kAnim) { if (tag == anim_ && (focused_ || run_ < nRuns_)) tick(); return true; }
         if (key == kBeat) {
             if (tag != beat_ || !focused_) return true;   // an old chain, or the page is gone

@@ -28,9 +28,9 @@
           <image id="230" model="66">
             <properties>
               <property id="20" value="40" />
-              <property id="21" value="56" />
-              <property id="9" value="460" />
-              <property id="10" value="64" />
+              <property id="21" value="40" />
+              <property id="9" value="520" />
+              <property id="10" value="84" />
               <property id="2" value="false" />
               <property id="3" value="true" />
             </properties>
@@ -38,16 +38,16 @@
           <label id="322" model="53">
             <properties>
               <property id="20" value="40" />
-              <property id="21" value="128" />
-              <property id="9" value="480" />
+              <property id="21" value="134" />
+              <property id="9" value="520" />
               <property id="10" value="36" />
             </properties>
           </label>
           <label id="323" model="54">
             <properties>
               <property id="20" value="40" />
-              <property id="21" value="164" />
-              <property id="9" value="480" />
+              <property id="21" value="170" />
+              <property id="9" value="520" />
               <property id="10" value="36" />
             </properties>
           </label>

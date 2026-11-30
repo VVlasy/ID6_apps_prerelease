@@ -240,9 +240,9 @@ def car_frame(car, t=1.0, alpha=1.0, accent=None, accent_alpha=1.0, dim=False):
     return img
 
 
-def title_image(text, rgb, font):
-    img = Image.new("RGBA", (460, 64))
-    ImageDraw.Draw(img).text((4, 32), text, font=font, anchor="lm", fill=(*rgb, 255))
+def title_image(text, rgb, font, size=(460, 64)):
+    img = Image.new("RGBA", size)
+    ImageDraw.Draw(img).text((4, size[1] // 2), text, font=font, anchor="lm", fill=(*rgb, 255))
     return img
 
 
@@ -332,6 +332,9 @@ from PIL import ImageFilter
 BW, BH = 600, 320                     # the placeholder car is drawn in these units
 RW, RH = 660, 352                     # the car image on the page (layout units)
 FADE, PULSE = 10, 8
+ARRIVE = 12                           # arrival frames, 56400..56411 (kArrive in exhaust_flap.cpp)
+TITLE_SIZE, TITLE_FONT = (520, 84), 62
+TITLE_OPEN, TITLE_CLOSED, TITLE_AUTO = (240, 100, 44), TITLE_BLUE, (150, 153, 160)
 OPEN_CORE, OPEN_EDGE, OPEN_BLOOM = (255, 214, 150), (236, 84, 24), (255, 96, 30)
 CLOSED_RIM, CLOSED_BLOOM, CLOSED_CORE = (110, 170, 255), (50, 110, 240), (16, 30, 70)
 REAR_TIPS = ((138, 268, 16), (176, 268, 16), (424, 268, 16), (462, 268, 16))   # placeholder car: x, y, outer radius
@@ -474,6 +477,23 @@ def accent(tips, box, kind, a, pulse=1.0, scale=4):
     return out.resize((x1 - x0, y1 - y0), Image.LANCZOS)
 
 
+def arrival_frame(car, t):
+    """The still car at arrival time t (0 = start, 1 = in place): it grows from 62 % about its ground point, drifts in
+    from the right and fades in, eased like the eDRIVE page's car."""
+    e = t * t * (3 - 2 * t)
+    box = car.getbbox() or (0, 0, car.width, car.height)
+    gx, gy = (box[0] + box[2]) / 2.0, box[3]                     # the ground point under the car
+    k = 0.62 + 0.38 * e
+    w, h = max(1, int(car.width * k)), max(1, int(car.height * k))
+    layer = car.resize((w, h), Image.LANCZOS)
+    alpha = layer.split()[3].point(lambda v: int(v * min(1.0, 0.08 + 0.92 * e)))
+    layer.putalpha(alpha)
+    out = Image.new("RGBA", car.size)
+    x = int(gx - gx * k + 70 * (1 - e)); y = int(gy - gy * k)
+    out.alpha_composite(layer, (max(0, x), max(0, y)))
+    return out
+
+
 def build_rear(args):
     manifest = ET.parse(args.manifests / "MhdMaps.manifest").getroot()
     manifest.find("name").text = NAME
@@ -514,9 +534,9 @@ def build_rear(args):
     states = ET.SubElement(app, "hmiStates")
     page = ET.SubElement(states, "hmiState", id="100", text=TITLE)
     group = ET.SubElement(page, "components")
-    position(ET.SubElement(group, "image", id="230", model="66"), LX, 56, 460, 64, artwork=True)
-    position(ET.SubElement(group, "label", id="322", model="53"), LX, 128, 480, 36)
-    position(ET.SubElement(group, "label", id="323", model="54"), LX, 164, 480, 36)
+    position(ET.SubElement(group, "image", id="230", model="66"), LX, 40, *TITLE_SIZE, artwork=True)
+    position(ET.SubElement(group, "label", id="322", model="53"), LX, 134, 520, 36)
+    position(ET.SubElement(group, "label", id="323", model="54"), LX, 170, 520, 36)
     for index, (y, action, text) in enumerate(((236, 26, "Open"), (296, 25, "Auto"))):
         button = ET.SubElement(group, "button", id=str(215 + index), action=str(action), text=text)
         if index == 0: button.set("model", "52")
@@ -530,12 +550,15 @@ def build_rear(args):
     ET.ElementTree(doc).write(args.manifests / f"{NAME}.xml", encoding="utf-8", xml_declaration=True)
 
     try:
-        title_font = ImageFont.truetype(args.font.replace("-Bold", ""), 46)
+        title_font = ImageFont.truetype(args.font.replace("-Bold", ""), TITLE_FONT)
     except OSError:
-        title_font = ImageFont.load_default(size=46)
+        title_font = ImageFont.load_default(size=TITLE_FONT)
     images = {56014: Image.new("RGBA", (1, 1)), 56500: car}
-    for identifier, text in ((56340, "Open"), (56341, "Closed"), (56342, "Auto"), (56343, "")):
-        images[identifier] = title_image(text, TITLE_BLUE, title_font)
+    for identifier, text, rgb in ((56340, "Open", TITLE_OPEN), (56341, "Closed", TITLE_CLOSED), (56342, "Auto", TITLE_AUTO),
+                                  (56343, "", TITLE_AUTO)):
+        images[identifier] = title_image(text, rgb, title_font, TITLE_SIZE)
+    for i in range(ARRIVE):                                  # 56400..56411: the car arrives; 56500 itself is the last step
+        images[56400 + i] = arrival_frame(car, i / ARRIVE)
     images[56510] = accent(tips, box, "open", 0.0)
     for i in range(FADE):                                    # 56511..56520 open fades in, 56521..56530 closed fades in
         t = (i + 1) / FADE
