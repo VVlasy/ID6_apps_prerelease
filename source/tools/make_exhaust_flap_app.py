@@ -345,7 +345,8 @@ MARGIN = 90                           # room left of the car where an arriving c
 FADE, PULSE = 10, 8                   # glow images per picture: fade steps (open, closed) and breathing steps; fewer
                                       # with --glow-steps / --breath-steps (animation.txt tells the plugin)
 ARCHIVE_LIMIT = 1000000               # bytes. The head unit shows none of an app's images when its archive is larger
-                                      # than about 1 MiB: 1,010,459 bytes worked, every archive from 1.35 MB up did not.
+                                      # than 1 MiB. Measured on NBTevo_Y24073J with one build: 1,010,459 bytes shows
+                                      # them, 1,095,810 (one unused picture added) shows none; 999,681 shows them.
 FRAME_COLORS = 256                    # colours of an arrival frame (--frame-colors); fewer make the archive smaller
 ARRIVE = 12                           # arrival frames per car, 58340 + 100 * n .. (kArrive in exhaust_flap.cpp)
 BUTTON_INSET = 20                     # the focus box starts this far left of the text column

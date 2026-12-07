@@ -58,7 +58,7 @@ const unsigned kTitle[4] = {58212u, 58210u, 58211u, 58213u};   // auto, open, cl
 const unsigned kNone = 58310u;                                  // the accent strip, empty
 // The glow: open fades in over the images from 58311, closed from 58321, the open glow breathes over those from 58331.
 // How many of each the archive holds comes from animation.txt (glow_steps, breath_steps; at most kFade and kPulse):
-// the head unit shows no images at all when the archive is larger than about 1 MiB, so their number is a budget.
+// the head unit shows no images at all when the archive is larger than 1 MiB (measured), so their number is a budget.
 const unsigned kFadeFirst[3] = {0u, 58311u, 58321u}, kFade = 10u;   // open, closed: faint ... full
 const unsigned kPulseFirst = 58331u, kPulse = 8u;               // open, breathing: full ... faint
 const unsigned kCar = 58300u;                                   // the car, still
