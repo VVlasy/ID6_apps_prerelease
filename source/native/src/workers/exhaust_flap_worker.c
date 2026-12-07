@@ -43,10 +43,12 @@ extern char **environ;
 
 enum { HOLD_PERIOD_MS = 8000, HOLD_MIN_PERIOD_MS = 1000, HOLD_MAX_MS = 3*60*60*1000,
        HOLD_FAIL_EXIT = 6, RPM_GUARD_ON = 4000, RPM_GUARD_OFF = 3500, RPM_MISSING_CYCLES = 2,
-       CYCLE_MAX_MS = 20000 };   /* hard bound on one --cycle run; its own timeouts end it sooner */
+       CYCLE_MAX_MS = 20000,
+       HOLD_LINGER_PERIOD_MS = 30000, HOLD_LINGER_MAX_MS = 30*60*1000 };   /* --linger: its pace and the most it may be */   /* hard bound on one --cycle run; its own timeouts end it sooner */
 
 /* What a hold needs to run its cycles. host and self point into argv, which the child keeps. */
-struct hold_cfg { const char *self; const char *host; unsigned port; int transport; unsigned mode; unsigned period_ms; };
+struct hold_cfg { const char *self; const char *host; unsigned port; int transport; unsigned mode; unsigned period_ms;
+                  unsigned linger_ms; };
 #ifdef __QNX__
 static const char kHoldFile[] = "/dev/shmem/idd-exhaust-hold";
 #else
@@ -243,7 +245,12 @@ static int run_cycle(const struct hold_cfg *hc, unsigned want, int *form, int *r
 
 /* The detached hold. Returns when the hold ends; the caller exits. */
 static void hold_loop(const struct hold_cfg *hc, int form) {
-    uint64_t started = bd_mono_ms();
+    uint64_t started = bd_mono_ms(), last_ok = started;
+    /* --linger: after HOLD_FAIL_EXIT failed cycles the hold does not end at once but keeps asking at a slow pace until
+     * linger_ms have passed since the last confirmed cycle, so a short stop (ignition off, the head unit still awake)
+     * gets the flap back when the engine control unit answers again. Bounded: asking for ever could keep the car's
+     * network awake. */
+    const unsigned slow_ms = hc->period_ms * 4u < HOLD_LINGER_PERIOD_MS ? hc->period_ms * 4u : HOLD_LINGER_PERIOD_MS;
     unsigned fails = 0, cycles = 0, rpm_missing = 0, mode = hc->mode;
     int guard = 0;
     char last[96] = "started", result[80];
@@ -252,7 +259,7 @@ static void hold_loop(const struct hold_cfg *hc, int form) {
         unsigned fmode, want = mode, sent;
         pid_t fpid;
         int ok, rpm;
-        hold_pause(hc->period_ms);
+        hold_pause(fails >= HOLD_FAIL_EXIT ? slow_ms : hc->period_ms);
         if (!diag_running || bd_mono_ms() - started > (uint64_t)HOLD_MAX_MS) break;
         if (!read_hold(&fmode, &fpid) || fpid != getpid() || fmode != mode) return;  /* replaced or released */
         if (mode == 2 && (guard || rpm_missing >= RPM_MISSING_CYCLES)) want = 0;
@@ -267,9 +274,10 @@ static void hold_loop(const struct hold_cfg *hc, int form) {
         }
         snprintf(last, sizeof last, "%s%s rpm=%d", result, sent != mode ? " (rpm guard)" : "", rpm);
         fails = ok ? 0 : fails + 1;
+        if (ok) last_ok = bd_mono_ms();
         ++cycles;
         if (hold_line_free_or_mine()) write_hold(mode, getpid(), form, cycles, hc->period_ms, last);
-        if (fails >= HOLD_FAIL_EXIT) break;
+        if (fails >= HOLD_FAIL_EXIT && bd_mono_ms() - last_ok >= (uint64_t)hc->linger_ms) break;
     }
     /* Ending on our own terms: remove the hold line if it is still ours. */
     {
@@ -334,7 +342,7 @@ static const char *self_path(const char *argv0, char *buf, size_t cap) {
 
 int main(int argc, char **argv) {
     const char *host = 0, *self, *text;
-    unsigned port = 6801, mode = 3, want, negative = 0, period_ms = HOLD_PERIOD_MS;
+    unsigned port = 6801, mode = 3, want, negative = 0, period_ms = HOLD_PERIOD_MS, linger_ms = 0;
     int i, transport = DIAG_AUTO, once = 0, cycle = 0, guard = 0, form = 0, result = -1, rpm = -1, hold_fd = -1, readback = 0, raw = 0;
     pid_t hold_pid = -1;
     char selfbuf[512], line[160];
@@ -348,6 +356,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--flap") && i+1 < argc && mode == 3) mode = number(argv[++i], 0, 2);
         else if (!strcmp(argv[i], "--once")) once = 1;                       /* no hold: the upstream behaviour */
         else if (!strcmp(argv[i], "--period") && i+1 < argc) period_ms = number(argv[++i], HOLD_MIN_PERIOD_MS, 600000);
+        else if (!strcmp(argv[i], "--linger") && i+1 < argc) linger_ms = number(argv[++i], 0, HOLD_LINGER_MAX_MS);
         else if (!strcmp(argv[i], "--cycle")) cycle = once = 1;              /* one hold cycle: one line, no hold */
         else if (!strcmp(argv[i], "--guard")) guard = 1;                     /* with --cycle: auto above RPM_GUARD_ON */
         else if (!strcmp(argv[i], "--form") && i+1 < argc) form = (int)number(argv[++i], 0, 2);
@@ -400,7 +409,7 @@ int main(int argc, char **argv) {
             else {
                 memset(&hc, 0, sizeof hc);
                 hc.self = self; hc.host = host; hc.port = port; hc.transport = transport;
-                hc.mode = mode; hc.period_ms = period_ms;
+                hc.mode = mode; hc.period_ms = period_ms; hc.linger_ms = linger_ms;
                 /* The hold child must exist before the link is opened: a MOST tunnel leaves a thread behind. */
                 hold_fd = prefork_hold(&hc, &hold_pid);
             }

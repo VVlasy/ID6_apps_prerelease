@@ -6,8 +6,9 @@
 // first. Pace and switches from animation.txt next to the plugin. The buttons drive the same worker as MHD+ Suite's flap
 // page; the hold's state file is read on focus and every 2 s while shown. In Auto the Auto button is greyed out. With
 // the ignition off (the DME does not answer a read) both buttons are greyed out and the bottom line says "Turn on ignition".
-// OPTION menu: "Picture", "Arrival" and "Left fade" open radio lists (BMW's radiobutton); the choices are kept in
-// settings.txt next to the plugin. Left fade switches a black-to-clear overlay over the picture's left part. Picture n's image, accents and arrivals sit 100 * n image ids above picture 0's; its arrival in style s
+// OPTION menu: "Picture", "Arrival" and "Remember" open radio lists (BMW's radiobutton); the choices are kept in
+// settings.txt next to the plugin. Remember applies the last confirmed choice again after the head unit starts.
+// Picture n's image, accents and arrivals sit 100 * n image ids above picture 0's; its arrival in style s
 // (0 drive in, 1 reverse in, 2 swing in, 3 fade in) at +40 + 12 s. A picture without the chosen style fades in.
 // Framework use is limited to calls the other iDriveDeck plugins already make; setProperty and Parcel(bool), which only
 // the entrynav BoostDeck uses, are looked up at run time, so a framework without them still loads the plugin.
@@ -27,6 +28,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 namespace {
 const unsigned kPoll = 0x45584850u;    // 'EXHP', private to this app
@@ -34,6 +37,8 @@ const unsigned kClear = 0x45584843u;   // 'EXHC'
 const unsigned kBeat = 0x45584842u;    // 'EXHB'
 const unsigned kAnim = 0x45584841u;    // 'EXHA'
 const unsigned kRest = 0x45584852u;    // 'EXHR'
+const unsigned kRestore = 0x4558484du; // 'EXHM': the remembered state is applied after a start
+const unsigned kPreload = 0x45584846u; // 'EXHF': the arrival's frames are read into memory
 const char kWorker[] = EXHAUST_FLAP_DIR "/exhaust-flap-worker-qnx";
 const char kGatewayFile[] = EXHAUST_FLAP_DIR "/gateway-ip.txt";
 // "frame_ms=40 pulse=1 pulse_ms=110 arrive_ms=80 auto_off=1 arrival=0 pictures=4 drive=10 reverse=10 swing=10 fade=15",
@@ -66,11 +71,15 @@ const unsigned kMaxCars = 4u, kCarAction = 31u, kCarStride = 100u;   // Picture 
 const unsigned kStyleAction = 35u, kStyles = 5u, kFadeStyle = 3u, kOff = 4u;   // Arrival list 35..39: drive, reverse,
                                                                                   // swing, fade, off
 const unsigned kPictureRadio = 80u, kStyleRadio = 85u;          // the lists' raBoolModels
-const unsigned kEdgeAction = 1300u, kEdgeRadio = 90u;           // Left fade list 1300, 1301: off, on (FADE_ACTION; no
-                                                                // action may share an id with a model: v0723..v0725)
-const unsigned kOverlayModel = 69u, kOverlay = 58201u, kBlank = 58200u;
-const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style> edge=<0|1>", written on a choice
+// Remember list 1300, 1301: off, on (REMEMBER_ACTION; no action may share an id with a model: v0723..v0725). On: the
+// last confirmed choice (open, closed, auto) is kept in settings.txt and applied again after the head unit starts, once
+// the DME answers, and the hold keeps asking for kLingerMs after the DME went silent (a short stop).
+const unsigned kRememberAction = 1300u, kRememberRadio = 90u;
+const unsigned kRestoreMs = 10000u, kRestoreForMs = 600000u;    // after a start: ask the DME this often, for this long
+const char kLinger[] = "600000";                                // the worker's --linger, ms
+const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style> remember=<0|1> last=<mode>"
 const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrivals, above its own id
+const unsigned kMaxFrames = 48u;                                // most frames an arrival from files may have
 // runtime=1 in animation.txt: the arrival's frames are files in arrival/ (p<picture>-s<style>-<frame>.png), shown through
 // a raImageModel in a component over the still car, which is hidden again when the arrival ends (FRAME_MODEL, _COMPONENT).
 const unsigned kFrameModel = 70u, kFrameComponent = 234u;
@@ -106,19 +115,20 @@ bool setBoolProperty(bmw::PluginApp* app, unsigned component, unsigned property,
     parcel->~Parcel();
     return true;
 }
-// A picture from a file, shown at run time: bmw::Image(path) reads the whole file (libCoreFramework, Image::load) and
+// Pictures from files, shown at run time: bmw::Image(path) reads the whole file (libCoreFramework, Image::load) and
 // PluginApp::updateModel(model, const Image&) hands it to the HMI for a raImageModel. No image archive is involved, so
 // its 1 MiB limit is not either. bmw::Image is 32 bytes: the path (BasicString, +0), a BufferStream (+4, 24 bytes), a
 // "loaded" flag (+0x1c); it has no exported destructor, so its two members are destroyed here as the framework's own
-// constructor does when it unwinds. All three symbols are looked up at run time: a framework without them still loads
-// the plugin, and the arrival is then skipped. Returns false when nothing was shown.
-bool showImageFile(bmw::PluginApp* app, unsigned model, const char* path) {
-    typedef void (*Construct)(void*, bmw::BasicString<char>*);   // Image(BasicString<char>): the string by reference
-    typedef void (*Destroy)(void*);
-    typedef void (*Update)(bmw::PluginApp*, unsigned, const void*);
-    static Construct construct = 0;
-    static Destroy destroyStream = 0;
-    static Update update = 0;
+// constructor does when it unwinds. The three symbols are looked up at run time: a framework without them still loads
+// the plugin, and the arrival is then skipped.
+struct FrameImage { unsigned raw[8]; };
+typedef void (*ImageConstruct)(void*, bmw::BasicString<char>*);   // Image(BasicString<char>): the string by reference
+typedef void (*ImageDestroy)(void*);
+typedef void (*ImageUpdate)(bmw::PluginApp*, unsigned, const void*);
+ImageConstruct gImageConstruct = 0;
+ImageDestroy gStreamDestroy = 0;
+ImageUpdate gImageUpdate = 0;
+bool imageApi() {
     static int found = 0;   // 0 not looked up, 1 found, -1 missing
     if (!found) {
         const char ctorName[] = "_ZN3bmw5ImageC1ENS_11BasicStringIcEE", dtorName[] = "_ZN3bmw12BufferStreamD1Ev",
@@ -135,21 +145,31 @@ bool showImageFile(bmw::PluginApp* app, unsigned model, const char* path) {
             if (framework) u = dlsym(framework, updateName);
         }
         found = c && d && u ? 1 : -1;
-        if (found > 0) { memcpy(&construct, &c, sizeof c); memcpy(&destroyStream, &d, sizeof d); memcpy(&update, &u, sizeof u); }
+        if (found > 0) {
+            memcpy(&gImageConstruct, &c, sizeof c); memcpy(&gStreamDestroy, &d, sizeof d); memcpy(&gImageUpdate, &u, sizeof u);
+        }
         FILE* note = fopen("/dev/shmem/idd-" EXHAUST_FLAP_APP "-ui", "a");   // for the tool's Status
         if (note) { fprintf(note, "imageFromFile=%s\n", found > 0 ? "found" : "missing"); fclose(note); }
     }
-    if (found < 0 || access(path, R_OK) != 0) return false;
-    union { unsigned raw[8]; double align; } storage;   // sizeof(bmw::Image) == 32
-    memset(&storage, 0, sizeof storage);
-    void* image = &storage;
-    bmw::BasicString<char>* imagePath = static_cast<bmw::BasicString<char>*>(image);   // the member at +0
+    return found > 0;
+}
+void freeImage(FrameImage* image) {
+    void* at = image;
+    gStreamDestroy(image->raw + 1);                                  // the BufferStream at +4
+    static_cast<bmw::BasicString<char>*>(at)->~BasicString();        // the path at +0
+}
+bool loadImage(FrameImage* image, const char* path) {   // false: no such file, or the framework cannot
+    if (!imageApi() || access(path, R_OK) != 0) return false;
+    memset(image, 0, sizeof *image);
     bmw::BasicString<char> name(path);
-    construct(image, &name);
-    update(app, model, image);
-    destroyStream(static_cast<unsigned*>(image) + 1);                                 // the BufferStream at +4
-    imagePath->~BasicString();
+    gImageConstruct(image, &name);
+    if (!(image->raw[7] & 0xffu)) { freeImage(image); return false; }   // the "loaded" flag at +0x1c
     return true;
+}
+unsigned nowMs() {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return static_cast<unsigned>(t.tv_sec) * 1000u + static_cast<unsigned>(t.tv_nsec / 1000000);
 }
 struct Run { unsigned first; unsigned count; int step; };
 
@@ -174,9 +194,17 @@ class ExhaustFlap : public bmw::PluginApp {
     bool pulseOn_;
     unsigned car_;         // the picked picture, 0 = the default
     unsigned style_;       // the picked arrival style
-    unsigned edge_;        // Left fade on
+    unsigned remember_;    // Remember on
+    unsigned last_;        // the last confirmed choice (kAuto, kOpen, kClosed)
+    unsigned restore_;     // the choice to apply once the DME answers; kAuto = none
+    unsigned restoreLeft_; // ms the restore keeps asking
     bool arriving_;        // the car is still arriving; the accent waits for it
-    unsigned arriveAt_;
+    unsigned arriveStart_; // nowMs() when the arrival began: the frame shown follows the clock, late ones are skipped
+    unsigned arriveShown_; // the frame on screen, kMaxFrames = none yet
+    unsigned arriveFrames_;   // frames of an arrival (arrive_frames in animation.txt)
+    FrameImage frames_[kMaxFrames];   // the arrival's frames in memory (frames from files)
+    unsigned nFrames_, framesCar_, framesStyle_;
+    unsigned drawn_, drawMs_, drawMaxMs_, loadMs_;   // the last arrival, for the tool's Status
     bool resting_;         // the page was left: the car stands at the arrival's first frame
     unsigned ignition_;    // kIgnUnknown until the first probe answers
     unsigned sinceProbe_;  // ms since the last probe started, counted in heartbeats
@@ -202,6 +230,7 @@ class ExhaustFlap : public bmw::PluginApp {
         pulse_ = keyValue(line, "breath_steps=", kPulse, 2u, kPulse);
         pulseOn_ = keyValue(line, "pulse=", 1u, 0u, 1u) == 1u;
         arriveMs_ = keyValue(line, "arrive_ms=", 80u, 16u, 500u);
+        arriveFrames_ = keyValue(line, "arrive_frames=", kArrive, 2u, kMaxFrames);
         pictures_ = keyValue(line, "pictures=", 1u, 1u, kMaxCars);
         defaultStyle_ = keyValue(line, "arrival=", 0u, 0u, kOff);
         const char* keys[4] = {"drive=", "reverse=", "swing=", "fade="};
@@ -294,17 +323,36 @@ class ExhaustFlap : public bmw::PluginApp {
         return ((styleMask_[kFadeStyle] >> car_) & 1u) ? kFadeStyle : kOff;
     }
     bool arrives() const { return arrivalStyle() != kOff; }
+    void freeFrames() {
+        for (unsigned i = 0; i < nFrames_; ++i) freeImage(&frames_[i]);
+        nFrames_ = 0;
+    }
+    // The chosen arrival's frames, read into memory once (per picture and style): nothing is read from the disk while
+    // the arrival plays.
+    void loadFrames() {
+        const unsigned style = arrivalStyle();
+        if (!runtime_ || style == kOff) { freeFrames(); return; }
+        if (nFrames_ && framesCar_ == car_ && framesStyle_ == style) return;
+        freeFrames();
+        const unsigned from = nowMs();
+        for (unsigned i = 0; i < arriveFrames_; ++i) {
+            char path[sizeof kFrameDir + 32];
+            snprintf(path, sizeof path, "%sp%u-s%u-%02u.png", kFrameDir, car_, style, i);
+            if (!loadImage(&frames_[i], path)) break;
+            nFrames_ = i + 1u;
+        }
+        framesCar_ = car_; framesStyle_ = style;
+        loadMs_ = nowMs() - from;
+    }
+    unsigned arrivalCount() const { return runtime_ ? nFrames_ : kArrive; }
     void arrivalFrame(unsigned n) {
         if (!runtime_) {
             updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride + kArriveFirst + kArrive * arrivalStyle() + n));
             return;
         }
-        char path[sizeof kFrameDir + 32];
-        snprintf(path, sizeof path, "%sp%u-s%u-%02u.png", kFrameDir, car_, arrivalStyle(), n);
-        if (showImageFile(this, kFrameModel, path) && !framesShown_) {
-            setBoolProperty(this, kFrameComponent, 3u, true);
-            framesShown_ = true;
-        }
+        if (n >= nFrames_) return;
+        gImageUpdate(this, kFrameModel, &frames_[n]);
+        if (!framesShown_) { setBoolProperty(this, kFrameComponent, 3u, true); framesShown_ = true; }
     }
     void endArrival() {   // the still car again: with frames from files it is under the frame component all along
         stillCar();
@@ -318,27 +366,32 @@ class ExhaustFlap : public bmw::PluginApp {
         if (car_ >= pictures_) car_ = 0u;
         style_ = keyValue(line, "arrival=", defaultStyle_, 0u, kOff);
         if (!hasStyle(style_)) style_ = hasStyle(defaultStyle_) ? defaultStyle_ : kOff;   // a style no longer installed
-        edge_ = keyValue(line, "edge=", 0u, 0u, 1u);
+        remember_ = keyValue(line, "remember=", 0u, 0u, 1u);
+        last_ = keyValue(line, "last=", kAuto, kAuto, kClosed);
     }
     void saveSettings() {
         FILE* f = fopen(kSettingsFile, "w");
-        if (f) { fprintf(f, "car=%u arrival=%u edge=%u\n", car_, style_, edge_); fclose(f); }
+        if (f) { fprintf(f, "car=%u arrival=%u remember=%u last=%u\n", car_, style_, remember_, last_); fclose(f); }
     }
     void radios() {   // the lists' marks
         for (unsigned i = 0; i < pictures_ && pictures_ > 1u; ++i) updateModel(kPictureRadio + i, i == car_);
-        if (EXHAUST_FLAP_ARRIVAL) {   // Classic has neither the Arrival nor the Left fade list
+        if (EXHAUST_FLAP_ARRIVAL)   // a build without arrivals has no Arrival list
             for (unsigned s = 0; s < kStyles; ++s)   // the list has the installed styles and Off
                 if (hasStyle(s)) updateModel(kStyleRadio + s, s == style_);
-            for (unsigned e = 0; e < 2u; ++e) updateModel(kEdgeRadio + e, e == edge_);
-            updateModel(kOverlayModel, bmw::ImageID(edge_ ? kOverlay : kBlank));
-        }
+        for (unsigned r = 0; r < 2u; ++r) updateModel(kRememberRadio + r, r == remember_);
     }
     // A choice is made on the list page, and the combined action brings the flap page back: show the choice from the
     // start there (the arrival, or the still picture and the accent fading in).
     void picked() { saveSettings(); radios(); rest(); }
     template <unsigned N> bool onCar(const bmw::Parcel&) { if (N < pictures_) { car_ = N; picked(); } return true; }
     template <unsigned S> bool onStyle(const bmw::Parcel&) { style_ = S; picked(); return true; }
-    template <unsigned E> bool onEdge(const bmw::Parcel&) { edge_ = E; picked(); return true; }
+    template <unsigned R> bool onRemember(const bmw::Parcel&) {
+        remember_ = R;
+        if (!R) restore_ = kAuto;
+        saveSettings();
+        radios();
+        return true;
+    }
     void rest() {   // the page is gone: the car back to the start of its arrival, no accent
         ++anim_;   // ends a fade still running
         nRuns_ = run_ = frame_ = 0;
@@ -346,18 +399,35 @@ class ExhaustFlap : public bmw::PluginApp {
         resting_ = true;
         arriving_ = false;
         if (runtime_ || !arrives()) endArrival();
-        if (arrives()) arrivalFrame(0u);
+        if (arrives() && runtime_) postEvent(kPreload, anim_, 50u);   // reads the frames, then shows the first
+        else if (arrives()) arrivalFrame(0u);
         accent(kNone);
         otherAccentsOff();
+    }
+    void preload() {   // after rest(), off the caller's path: the frames into memory, the first one on screen
+        loadFrames();
+        if (resting_ && arrives() && arrivalCount()) arrivalFrame(0u);
     }
     void arrive() {
         ++anim_;
         nRuns_ = run_ = frame_ = 0;
         pulsing_ = false;
-        arriving_ = true;
-        arriveAt_ = 0;
+        loadFrames();   // already there unless the page came up within 50 ms of rest()
         accent(kNone);
+        if (!arrivalCount()) { endArrival(); transition(kAuto); return; }   // no frames: the still picture
+        arriving_ = true;
+        arriveStart_ = nowMs();
+        arriveShown_ = kMaxFrames;
+        drawn_ = drawMs_ = drawMaxMs_ = 0;
         tick();
+    }
+    void arrivalDone() {   // what the last arrival took, for the tool's Status
+        FILE* note = fopen("/dev/shmem/idd-" EXHAUST_FLAP_APP "-arrival", "w");
+        if (!note) return;
+        fprintf(note, "arrival: %u of %u frames shown in %u ms; handing a frame over took %u ms on average, %u at most; "
+                      "reading them took %u ms\n", drawn_, arrivalCount(), nowMs() - arriveStart_,
+                drawn_ ? drawMs_ / drawn_ : 0u, drawMaxMs_, loadMs_);
+        fclose(note);
     }
     unsigned fullOf(unsigned mode) const { return mode == kOpen || mode == kClosed ? kFadeFirst[mode] + fade_ - 1u : kNone; }
     // Fade the accent from `from` (open/closed/none) to the current state: the old one out, then the new one in.
@@ -375,13 +445,22 @@ class ExhaustFlap : public bmw::PluginApp {
         tick();
     }
     void tick() {
-        if (arriving_) {
-            if (arriveAt_ < kArrive) {
-                arrivalFrame(arriveAt_++);
-                postEvent(kAnim, anim_, arriveMs_);
+        if (arriving_) {   // the frame that is due now; a late one is skipped, so the arrival always takes the same time
+            const unsigned due = (nowMs() - arriveStart_) / arriveMs_;
+            if (due < arrivalCount()) {
+                if (due != arriveShown_) {
+                    const unsigned from = nowMs();
+                    arrivalFrame(due);
+                    const unsigned took = nowMs() - from;
+                    arriveShown_ = due; ++drawn_; drawMs_ += took;
+                    if (took > drawMaxMs_) drawMaxMs_ = took;
+                }
+                const unsigned elapsed = nowMs() - arriveStart_, next = (due + 1u) * arriveMs_;
+                postEvent(kAnim, anim_, next > elapsed + 2u ? next - elapsed : 2u);
                 return;
             }
             arriving_ = false;
+            arrivalDone();
             endArrival();
             transition(kAuto);
             return;
@@ -452,6 +531,11 @@ class ExhaustFlap : public bmw::PluginApp {
         if (strstr(result_, "no DME reply") || strstr(result_, "gateway unavailable")) setIgnition(kIgnOff);
         else if (strstr(result_, "read 60FD")) setIgnition(kIgnOn);   // data or a refusal: the DME is awake
         // anything else ("Diagnostics busy"): unchanged, the next probe decides
+        if (ignition_ == kIgnOn && restore_ != kAuto) {   // the remembered choice, now that the DME answers
+            const unsigned mode = restore_;
+            restore_ = kAuto;
+            if (holdMode() == kAuto) start(mode);   // not over a hold that is already running
+        }
     }
     bool start(unsigned mode) {
         reap();
@@ -462,7 +546,9 @@ class ExhaustFlap : public bmw::PluginApp {
         if (ignition_ == kIgnOff) { status(kTurnOn); turnOnShown_ = true; probe(); return true; }
         const char argument[] = {static_cast<char>('0' + mode), 0};
         const DiagnosticGateway gateway(kGatewayFile);
-        const char* args[] = {kWorker, "--host", gateway.host(), "--flap", argument, 0};
+        // Remember on: the hold keeps asking for kLinger after the DME went silent, so a short stop gets the flap back
+        const char* args[] = {kWorker, "--host", gateway.host(), "--flap", argument,
+                              remember_ ? "--linger" : 0, remember_ ? kLinger : 0, 0};
         if (!runWorker(args)) {
             status("Could not start the flap request");
             return true;
@@ -474,8 +560,8 @@ class ExhaustFlap : public bmw::PluginApp {
         postPoll();
         return true;
     }
-    bool onAuto(const bmw::Parcel&) { return start(kAuto); }
-    bool onToggle(const bmw::Parcel&) { return start(current_ == kOpen ? kClosed : kOpen); }
+    bool onAuto(const bmw::Parcel&) { restore_ = kAuto; return start(kAuto); }   // a press replaces what was remembered
+    bool onToggle(const bmw::Parcel&) { restore_ = kAuto; return start(current_ == kOpen ? kClosed : kOpen); }
     bool onFocus(const bmw::Parcel& payload) {
         bool focused;
         if (!payload.readBool(focused)) return true;
@@ -511,12 +597,14 @@ public:
           anim_(0), nRuns_(0), run_(0), frame_(0), pulsing_(false), pulseDir_(1), pulseAt_(0),
           frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pictures_(1), defaultStyle_(0), fade_(kFade),
           pulse_(kPulse), pulseOn_(true),
-          car_(0), style_(0), edge_(0), arriving_(false), arriveAt_(0), resting_(true), ignition_(kIgnUnknown),
+          car_(0), style_(0), remember_(0), last_(kAuto), restore_(kAuto), restoreLeft_(0), arriving_(false),
+          arriveStart_(0), arriveShown_(kMaxFrames), arriveFrames_(kArrive), nFrames_(0), framesCar_(0), framesStyle_(0),
+          drawn_(0), drawMs_(0), drawMaxMs_(0), loadMs_(0), resting_(true), ignition_(kIgnUnknown),
           sinceProbe_(0), pending_(0), turnOnShown_(false), clearTag_(0), runtime_(false), framesShown_(false) {
         styleMask_[0] = styleMask_[1] = styleMask_[2] = styleMask_[3] = 0u;
     }
-    virtual ~ExhaustFlap() { stopWorker(); }
-    virtual bool onFinalize() { stopWorker(); return true; }
+    virtual ~ExhaustFlap() { stopWorker(); freeFrames(); }
+    virtual bool onFinalize() { stopWorker(); freeFrames(); return true; }
     virtual bool onInit() {
         stopWorker();
         typedef bmw::Delegate<bool, const bmw::Parcel&> Action;
@@ -544,10 +632,10 @@ public:
         addHandler(kStyleAction + 3u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onStyle<4u> >;
         addHandler(kStyleAction + 4u, action);
-        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onEdge<0u> >;
-        addHandler(kEdgeAction, action);
-        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onEdge<1u> >;
-        addHandler(kEdgeAction + 1u, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onRemember<0u> >;
+        addHandler(kRememberAction, action);
+        action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onRemember<1u> >;
+        addHandler(kRememberAction + 1u, action);
         action.m_exec = &Action::execImpl<ExhaustFlap, &ExhaustFlap::onFocus>;
         addHandler(kPage, 1u, action);   // HMI event 1: focus of the page, payload bool
         current_ = holdMode();
@@ -558,14 +646,29 @@ public:
         radios();
         rest();
         if (child_ > 0) postPoll();
+        // Remember: a start without a running hold applies the last confirmed choice once the DME answers
+        if (remember_ && last_ != kAuto && current_ == kAuto) {
+            restore_ = last_;
+            restoreLeft_ = kRestoreForMs;
+            postEvent(kRestore, 0u, 3000u);
+        }
         return true;
     }
     virtual bool invokeDataUpdate(unsigned key, const bmw::Parcel& data) {
-        if (key != kPoll && key != kClear && key != kBeat && key != kAnim && key != kRest)
+        if (key != kPoll && key != kClear && key != kBeat && key != kAnim && key != kRest && key != kRestore && key != kPreload)
             return PluginApp::invokeDataUpdate(key, data);
         unsigned tag;
         if (!data.readUInt32(tag)) return false;
         if (key == kRest) { if (tag == beat_ && !focused_) rest(); return true; }
+        if (key == kPreload) { if (tag == anim_) preload(); return true; }
+        if (key == kRestore) {   // after a start: ask the DME until it answers (probed() then applies the choice)
+            if (restore_ == kAuto || !remember_) return true;
+            if (restoreLeft_ <= kRestoreMs) { restore_ = kAuto; return true; }   // the ignition never came on: leave it
+            restoreLeft_ -= kRestoreMs;
+            if (!busy()) probe();
+            postEvent(kRestore, 0u, kRestoreMs);
+            return true;
+        }
         if (key == kAnim) { if (tag == anim_ && (focused_ || run_ < nRuns_)) tick(); return true; }
         if (key == kBeat) {
             if (tag != beat_ || !focused_) return true;   // an old chain, or the page is gone
@@ -589,6 +692,7 @@ public:
                     probed();
                 } else if (!strncmp(result_, "Confirmed: Exhaust ", 19)) {
                     setIgnition(kIgnOn);
+                    if (requested_ != last_) { last_ = requested_; saveSettings(); }   // what Remember applies after a start
                     unsigned previous = current_;
                     current_ = requested_;
                     describe();

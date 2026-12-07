@@ -355,10 +355,11 @@ STYLES = ("Drive in", "Reverse in", "Swing in", "Fade in", "Off")   # arrival ch
 STYLE_ACTION, PICTURE_RADIO, STYLE_RADIO = 35, 80, 85
 FRAME_MODEL, FRAME_COMPONENT = 70, 234     # --frames-dir: the arrival's frames, a raImageModel fed from files at run time
 ACCENT_MODEL, ACCENT_COMPONENT = 72, 240   # picture n's accent: model 72 + n, image component 240 + n (kAccentModel)
-FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 1300, 90, 58201  # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
+REMEMBER_ACTION, REMEMBER_RADIO = 1300, 90               # the Remember list (Off, On; kRemember* in the plugin)
+MAX_FRAMES = 48                                          # most frames an arrival from files may have (kMaxFrames)
 # Image ids are one space for every plugin app on the unit (each app in this repo has its own range: BoostDeck 55000..,
 # EngineCodes 56700.., LaunchDeck 57800.., WarmDeck 58100..58150). Until v0726 this page used 56014..56887: from the
-# third picture on (56700..) it took EngineCodes' ids and lost all its images. Now: 58200 blank, 58201 overlay,
+# third picture on (56700..) it took EngineCodes' ids and lost all its images. Now: 58200 blank,
 # 58210..58213 titles, picture n at 58300 + 100 n (four pictures end at 58687).
 OPTION_BUTTON = 140                   # the OPTION menu's entries: components 140, 141, 142
 # The lists: state, OPTION entry, raAction of the first choice, its combinedAction, the hmiAction back, radio model,
@@ -366,7 +367,7 @@ OPTION_BUTTON = 140                   # the OPTION menu's entries: components 14
 # v0723..v0725 gave the lists' actions the ids of the page's models (65..69, 51..53) and of the OPTION buttons (41, 42),
 # and lost every image. BoostDeck keeps them apart the same way (actions 2000+, models 5000+). check_ids() enforces it.
 LISTS = ((111, "Picture", CAR_ACTION, 1100, 1200, PICTURE_RADIO, 400), (112, "Arrival", STYLE_ACTION, 1120, 1220, STYLE_RADIO, 420),
-         (113, "Left fade", FADE_ACTION, 1140, 1240, FADE_RADIO, 440))
+         (113, "Remember", REMEMBER_ACTION, 1140, 1240, REMEMBER_RADIO, 440))
 
 
 def check_ids(root):
@@ -629,8 +630,10 @@ def build_rear(args):
                 fdir = (dirs or [])[index] if index < len(dirs or []) else "-"
                 if fdir != "-":
                     files = sorted(f for f in os.listdir(fdir) if f.endswith(".png"))
-                    if len(files) != ARRIVE:
-                        raise SystemExit("%s: %d frames, the plugin plays exactly %d" % (fdir, len(files), ARRIVE))
+                    if not args.frames_dir and len(files) != ARRIVE:
+                        raise SystemExit("%s: %d frames, an arrival in the image archive has exactly %d" % (fdir, len(files), ARRIVE))
+                    if not 2 <= len(files) <= MAX_FRAMES:
+                        raise SystemExit("%s: %d frames, an arrival has 2..%d" % (fdir, len(files), MAX_FRAMES))
                     frames[style] = [edge_fade(place(Image.open(os.path.join(fdir, f)))) for f in files]
         if args.fade and not args.static:                    # fade frames: only on request (they cost cache space)
             fade = []
@@ -651,14 +654,13 @@ def build_rear(args):
     ET.SubElement(entry_props, "property", id="23", value="2")
     actions = ET.SubElement(app, "actions")
     ET.SubElement(actions, "hmiAction", id="10", target="100")
-    # OPTION menu: "Picture", "Arrival" and "Left fade" open BMW's own radio lists (the radiobutton BoostDeck's settings
-    # use); a choice tells the plugin and returns to the page (a combined action), which then shows it. Left fade lays a
-    # black-to-clear overlay over the picture's left part, the still and the arrival alike (the page is black there).
+    # OPTION menu: "Picture", "Arrival" and "Remember" open BMW's own radio lists (the radiobutton BoostDeck's settings
+    # use). A picture or arrival choice tells the plugin and returns to the page (a combined action), which then shows it.
     # the Arrival list offers the styles some picture has frames for, and Off (style index = position in STYLES)
     have = sorted({style for c in cars for style in c[4]})
     arrival = [] if args.static or not have else [(STYLES[x], x) for x in have] + [("Off", len(STYLES) - 1)]
     lists = {111: [c[0] for c in cars] if len(cars) > 1 else [], 112: [a[0] for a in arrival],
-             113: [] if args.static else ["Off", "On"]}
+             113: ["Off", "On"]}                               # Remember: every build has it
     # each list item's offset from the list's first ids: the position, except Arrival, whose items keep their style's
     # ids (action 35 + style, model 85 + style) whichever styles are left out
     slots = {111: list(range(len(lists[111]))), 112: [a[1] for a in arrival], 113: list(range(len(lists[113])))}
@@ -681,8 +683,6 @@ def build_rear(args):
         ET.SubElement(models, "raImageModel", id=str(FRAME_MODEL))
     for n in range(len(cars)):                                 # each picture's accent (ACCENT_MODEL + n), empty
         ET.SubElement(models, "imageIdModel", id=str(ACCENT_MODEL + n), imageId=str(58310 + 100 * n))
-    if lists[113]:
-        ET.SubElement(models, "imageIdModel", id="69", imageId="58200")                # the Left fade overlay, off
     for state, _, _, _, _, radio, _ in LISTS:
         for i in slots[state]: ET.SubElement(models, "raBoolModel", id=str(radio + i))
     states = ET.SubElement(app, "hmiStates")
@@ -710,8 +710,6 @@ def build_rear(args):
     for n, box in enumerate(boxes):                          # each picture's accent over it, in that picture's box
         position(ET.SubElement(group, "image", id=str(ACCENT_COMPONENT + n), model=str(ACCENT_MODEL + n)),
                  CX + box[0], CY + box[1], box[2] - box[0], box[3] - box[1], artwork=True)
-    if lists[113]:
-        position(ET.SubElement(group, "image", id="233", model="69"), CX, CY, MARGIN + RW, RH, artwork=True)  # over both
     for state, title, _, comb, _, radio, base in LISTS:
         if not lists[state]: continue
         sub = ET.SubElement(ET.SubElement(states, "hmiState", id=str(state), parentId="100", text=title), "components")
@@ -726,13 +724,6 @@ def build_rear(args):
     except OSError:
         title_font = ImageFont.load_default(size=TITLE_FONT)
     images = {58200: Image.new("RGBA", (1, 1))}
-    if lists[113]:                                           # Left fade: black, clear from 150 units into the car
-        ov = Image.new("L", (MARGIN + RW, 1))
-        for x in range(MARGIN + RW):
-            a = min(1.0, max(0.0, (x - 0.3 * MARGIN) / (MARGIN + 150 - 0.3 * MARGIN)))
-            ov.putpixel((x, 0), int(255 * (1 - a * a * (3 - 2 * a))))
-        overlay = Image.new("RGBA", (MARGIN + RW, RH), (0, 0, 0, 255)); overlay.putalpha(ov.resize((MARGIN + RW, RH)))
-        images[FADE_OVERLAY] = overlay
     for identifier, text, rgb in ((58210, "Open", TITLE_OPEN), (58211, "Closed", TITLE_CLOSED), (58212, "Auto", TITLE_AUTO),
                                   (58213, "", TITLE_AUTO)):
         images[identifier] = title_image(text, rgb, title_font, TITLE_SIZE)
@@ -771,10 +762,15 @@ def build_rear(args):
             archive.writestr(f"{identifier}.png", png_bytes(image, full=identifier in photos, on_black=identifier in on_black))
     if args.settings:                                        # the page's defaults, installed as animation.txt
         # the same fade (0.4 s) and breathing loop (1.54 s) whatever the number of steps
-        Path(args.settings).write_text("frame_ms=%d pulse=1 pulse_ms=%d arrive_ms=80 auto_off=1 arrival=0 pictures=%d "
-                                       "drive=%d reverse=%d swing=%d fade=%d glow_steps=%d breath_steps=%d runtime=%d\n"
-                                       % ((round(400 / FADE), round(1540 / (2 * (PULSE - 1))), len(cars)) + tuple(masks)
-                                          + (FADE, PULSE, 1 if args.frames_dir else 0)))
+        counts = {len(fr) for c in cars for fr in c[4].values()} or {ARRIVE}
+        if len(counts) != 1:
+            raise SystemExit("the arrivals have different numbers of frames: %s" % sorted(counts))
+        n_frames = counts.pop()                               # the same arrival time (0.96 s) whatever their number
+        Path(args.settings).write_text("frame_ms=%d pulse=1 pulse_ms=%d arrive_ms=%d arrive_frames=%d auto_off=1 arrival=0 "
+                                       "pictures=%d drive=%d reverse=%d swing=%d fade=%d glow_steps=%d breath_steps=%d "
+                                       "runtime=%d\n"
+                                       % ((round(400 / FADE), round(1540 / (2 * (PULSE - 1))), round(960 / n_frames), n_frames,
+                                           len(cars)) + tuple(masks) + (FADE, PULSE, 1 if args.frames_dir else 0)))
     size = args.images.stat().st_size
     if size > ARCHIVE_LIMIT and not args.oversize:
         raise SystemExit("%s is %d bytes, over the %d the head unit is known to load (--oversize to write it anyway)"

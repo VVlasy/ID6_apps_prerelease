@@ -75,7 +75,6 @@
       <imageIdModel id="72" imageId="58310" />
       <imageIdModel id="73" imageId="58410" />
       <imageIdModel id="74" imageId="58510" />
-      <imageIdModel id="69" imageId="58200" />
       <raBoolModel id="80" />
       <raBoolModel id="81" />
       <raBoolModel id="82" />
@@ -90,7 +89,7 @@
         <optionComponents>
           <button id="140" action="11" text="Picture" />
           <button id="141" action="12" text="Arrival" />
-          <button id="142" action="13" text="Left fade" />
+          <button id="142" action="13" text="Remember" />
         </optionComponents>
         <components>
           <image id="230" model="66">
@@ -195,16 +194,6 @@
               <property id="3" value="true" />
             </properties>
           </image>
-          <image id="233" model="69">
-            <properties>
-              <property id="20" value="480" />
-              <property id="21" value="36" />
-              <property id="9" value="750" />
-              <property id="10" value="352" />
-              <property id="2" value="false" />
-              <property id="3" value="true" />
-            </properties>
-          </image>
         </components>
       </hmiState>
       <hmiState id="111" parentId="100" text="Picture">
@@ -221,7 +210,7 @@
           <radiobutton id="424" action="1124" model="89" text="Off" />
         </components>
       </hmiState>
-      <hmiState id="113" parentId="100" text="Left fade">
+      <hmiState id="113" parentId="100" text="Remember">
         <components>
           <radiobutton id="440" action="1140" model="90" text="Off" />
           <radiobutton id="441" action="1141" model="91" text="On" />
