@@ -353,6 +353,7 @@ BUTTON_INSET = 20                     # the focus box starts this far left of th
 MAX_CARS, CAR_ACTION = 4, 31          # cars to pick from, and the action of the first (kMaxCars, kCarAction in exhaust_flap.cpp)
 STYLES = ("Drive in", "Reverse in", "Swing in", "Fade in", "Off")   # arrival choices; frames +40 + 12 * style (kStyleAction 35..)
 STYLE_ACTION, PICTURE_RADIO, STYLE_RADIO = 35, 80, 85
+FRAME_MODEL, FRAME_COMPONENT = 70, 234     # --frames-dir: the arrival's frames, a raImageModel fed from files at run time
 ACCENT_MODEL, ACCENT_COMPONENT = 72, 240   # picture n's accent: model 72 + n, image component 240 + n (kAccentModel)
 FADE_ACTION, FADE_RADIO, FADE_OVERLAY = 1300, 90, 58201  # the Left fade list (Off, On) and its overlay (kEdge* in the plugin)
 # Image ids are one space for every plugin app on the unit (each app in this repo has its own range: BoostDeck 55000..,
@@ -676,6 +677,8 @@ def build_rear(args):
         ET.SubElement(models, "raDataModel", id=str(model), modelType="Richtext")
     for model, image in ((65, 58200), (66, 58213), (67, 58300)):
         ET.SubElement(models, "imageIdModel", id=str(model), imageId=str(image))
+    if args.frames_dir and any(c[4] for c in cars):          # the arrival frames: pictures the plugin loads from files
+        ET.SubElement(models, "raImageModel", id=str(FRAME_MODEL))
     for n in range(len(cars)):                                 # each picture's accent (ACCENT_MODEL + n), empty
         ET.SubElement(models, "imageIdModel", id=str(ACCENT_MODEL + n), imageId=str(58310 + 100 * n))
     if lists[113]:
@@ -701,6 +704,9 @@ def build_rear(args):
         ET.SubElement(button.find("properties"), "property", id="22", value="true")
     position(ET.SubElement(group, "label", id="321", model="51"), LX, 404, 1140, 40)
     position(ET.SubElement(group, "image", id="231", model="67"), CX, CY, MARGIN + RW, RH, artwork=True)   # the car, still
+    if args.frames_dir and any(c[4] for c in cars):          # an arrival's frames cover the still car while it plays
+        position(ET.SubElement(group, "image", id=str(FRAME_COMPONENT), model=str(FRAME_MODEL)), CX, CY, MARGIN + RW, RH,
+                 artwork=True)
     for n, box in enumerate(boxes):                          # each picture's accent over it, in that picture's box
         position(ET.SubElement(group, "image", id=str(ACCENT_COMPONENT + n), model=str(ACCENT_MODEL + n)),
                  CX + box[0], CY + box[1], box[2] - box[0], box[3] - box[1], artwork=True)
@@ -739,8 +745,12 @@ def build_rear(args):
         images[58300 + o] = car
         for style, fr in frames.items():                     # +40 + 12 * style: drive, reverse, swing, fade
             for i, frame in enumerate(fr):
-                images[58340 + o + ARRIVE * style + i] = frame
-                on_black.add(58340 + o + ARRIVE * style + i)
+                if args.frames_dir:                          # a file per frame, next to the plugin: no archive limit
+                    Path(args.frames_dir).mkdir(parents=True, exist_ok=True)
+                    (Path(args.frames_dir) / ("p%d-s%d-%02d.png" % (n, style, i))).write_bytes(png_bytes(frame, on_black=True))
+                else:
+                    images[58340 + o + ARRIVE * style + i] = frame
+                    on_black.add(58340 + o + ARRIVE * style + i)
             masks[style] |= 1 << n
         if photo:
             photos.add(58300 + o)
@@ -762,9 +772,9 @@ def build_rear(args):
     if args.settings:                                        # the page's defaults, installed as animation.txt
         # the same fade (0.4 s) and breathing loop (1.54 s) whatever the number of steps
         Path(args.settings).write_text("frame_ms=%d pulse=1 pulse_ms=%d arrive_ms=80 auto_off=1 arrival=0 pictures=%d "
-                                       "drive=%d reverse=%d swing=%d fade=%d glow_steps=%d breath_steps=%d\n"
+                                       "drive=%d reverse=%d swing=%d fade=%d glow_steps=%d breath_steps=%d runtime=%d\n"
                                        % ((round(400 / FADE), round(1540 / (2 * (PULSE - 1))), len(cars)) + tuple(masks)
-                                          + (FADE, PULSE)))
+                                          + (FADE, PULSE, 1 if args.frames_dir else 0)))
     size = args.images.stat().st_size
     if size > ARCHIVE_LIMIT and not args.oversize:
         raise SystemExit("%s is %d bytes, over the %d the head unit is known to load (--oversize to write it anyway)"
@@ -797,6 +807,9 @@ def main():
                         "archive under 4 MiB with two arrivals: v0726/v0727, at 4.03 MiB, showed no images)")
     parser.add_argument("--glow-steps", type=int, default=FADE, help="images of the glow fading in, per state, 1..10")
     parser.add_argument("--breath-steps", type=int, default=PULSE, help="images of the open glow breathing, 2..8")
+    parser.add_argument("--frames-dir", default=None, help="write the arrival frames as files here (p<picture>-s<style>-"
+                        "<frame>.png, installed in the plugin's arrival/ folder and shown at run time through a raImageModel) "
+                        "instead of into the image archive, which the head unit only loads under 1 MiB")
     parser.add_argument("--oversize", action="store_true", help="allow an image archive over ARCHIVE_LIMIT (test builds)")
     parser.add_argument("--fade", action="store_true", help="also give every picture fade-in frames (12 full-size images "
                         "each; off by default to keep the image cache small)")

@@ -71,6 +71,10 @@ const unsigned kEdgeAction = 1300u, kEdgeRadio = 90u;           // Left fade lis
 const unsigned kOverlayModel = 69u, kOverlay = 58201u, kBlank = 58200u;
 const char kSettingsFile[] = EXHAUST_FLAP_DIR "/settings.txt";  // "car=<n> arrival=<style> edge=<0|1>", written on a choice
 const unsigned kArriveFirst = 40u, kArrive = 12u;               // a picture's arrivals, above its own id
+// runtime=1 in animation.txt: the arrival's frames are files in arrival/ (p<picture>-s<style>-<frame>.png), shown through
+// a raImageModel in a component over the still car, which is hidden again when the arrival ends (FRAME_MODEL, _COMPONENT).
+const unsigned kFrameModel = 70u, kFrameComponent = 234u;
+const char kFrameDir[] = EXHAUST_FLAP_DIR "/arrival/";
 const unsigned kAccentModel = 72u;   // picture n's accent: model 72 + n, its own small image component (ACCENT_MODEL)
 
 // A component property at run time (1 enabled, 2 selectable, 3 visible), resolved on first use. Returns false and does
@@ -100,6 +104,51 @@ bool setBoolProperty(bmw::PluginApp* app, unsigned component, unsigned property,
     construct(parcel, value);
     set(app, component, property, *parcel);
     parcel->~Parcel();
+    return true;
+}
+// A picture from a file, shown at run time: bmw::Image(path) reads the whole file (libCoreFramework, Image::load) and
+// PluginApp::updateModel(model, const Image&) hands it to the HMI for a raImageModel. No image archive is involved, so
+// its 1 MiB limit is not either. bmw::Image is 32 bytes: the path (BasicString, +0), a BufferStream (+4, 24 bytes), a
+// "loaded" flag (+0x1c); it has no exported destructor, so its two members are destroyed here as the framework's own
+// constructor does when it unwinds. All three symbols are looked up at run time: a framework without them still loads
+// the plugin, and the arrival is then skipped. Returns false when nothing was shown.
+bool showImageFile(bmw::PluginApp* app, unsigned model, const char* path) {
+    typedef void (*Construct)(void*, bmw::BasicString<char>*);   // Image(BasicString<char>): the string by reference
+    typedef void (*Destroy)(void*);
+    typedef void (*Update)(bmw::PluginApp*, unsigned, const void*);
+    static Construct construct = 0;
+    static Destroy destroyStream = 0;
+    static Update update = 0;
+    static int found = 0;   // 0 not looked up, 1 found, -1 missing
+    if (!found) {
+        const char ctorName[] = "_ZN3bmw5ImageC1ENS_11BasicStringIcEE", dtorName[] = "_ZN3bmw12BufferStreamD1Ev",
+                   updateName[] = "_ZN3bmw9PluginApp11updateModelEjRKNS_5ImageE";
+        void* c = dlsym(RTLD_DEFAULT, ctorName);
+        void* d = dlsym(RTLD_DEFAULT, dtorName);
+        void* u = dlsym(RTLD_DEFAULT, updateName);
+        if (!c || !d) {
+            void* core = dlopen("libCoreFramework.A.so", RTLD_LAZY);
+            if (core) { c = dlsym(core, ctorName); d = dlsym(core, dtorName); }
+        }
+        if (!u) {
+            void* framework = dlopen("libAppFramework.A.so", RTLD_LAZY);
+            if (framework) u = dlsym(framework, updateName);
+        }
+        found = c && d && u ? 1 : -1;
+        if (found > 0) { memcpy(&construct, &c, sizeof c); memcpy(&destroyStream, &d, sizeof d); memcpy(&update, &u, sizeof u); }
+        FILE* note = fopen("/dev/shmem/idd-" EXHAUST_FLAP_APP "-ui", "a");   // for the tool's Status
+        if (note) { fprintf(note, "imageFromFile=%s\n", found > 0 ? "found" : "missing"); fclose(note); }
+    }
+    if (found < 0 || access(path, R_OK) != 0) return false;
+    union { unsigned raw[8]; double align; } storage;   // sizeof(bmw::Image) == 32
+    memset(&storage, 0, sizeof storage);
+    void* image = &storage;
+    bmw::BasicString<char>* imagePath = static_cast<bmw::BasicString<char>*>(image);   // the member at +0
+    bmw::BasicString<char> name(path);
+    construct(image, &name);
+    update(app, model, image);
+    destroyStream(static_cast<unsigned*>(image) + 1);                                 // the BufferStream at +4
+    imagePath->~BasicString();
     return true;
 }
 struct Run { unsigned first; unsigned count; int step; };
@@ -134,6 +183,8 @@ class ExhaustFlap : public bmw::PluginApp {
     unsigned pending_;     // a press made while a probe ran: mode + 1, started when the probe ends
     bool turnOnShown_;     // the bottom line shows kTurnOn
     unsigned clearTag_;    // the pending clear of a result line; a newer press or result replaces it (probes do not)
+    bool runtime_;         // the arrival's frames are files, not images of the archive
+    bool framesShown_;     // the frame component is visible, over the still car
 
     static unsigned keyValue(const char* line, const char* key, unsigned fallback, unsigned lo, unsigned hi) {
         const char* at = strstr(line, key);
@@ -157,6 +208,7 @@ class ExhaustFlap : public bmw::PluginApp {
         for (unsigned s = 0; s < 4u; ++s)
             styleMask_[s] = EXHAUST_FLAP_ARRIVAL ? keyValue(line, keys[s], 0u, 0u, (1u << kMaxCars) - 1u) : 0u;
         autoOff_ = keyValue(line, "auto_off=", 1u, 0u, 2u);
+        runtime_ = EXHAUST_FLAP_ARRIVAL && keyValue(line, "runtime=", 0u, 0u, 1u) == 1u;
     }
 
     static unsigned holdMode() {
@@ -243,7 +295,20 @@ class ExhaustFlap : public bmw::PluginApp {
     }
     bool arrives() const { return arrivalStyle() != kOff; }
     void arrivalFrame(unsigned n) {
-        updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride + kArriveFirst + kArrive * arrivalStyle() + n));
+        if (!runtime_) {
+            updateModel(67u, bmw::ImageID(kCar + car_ * kCarStride + kArriveFirst + kArrive * arrivalStyle() + n));
+            return;
+        }
+        char path[sizeof kFrameDir + 32];
+        snprintf(path, sizeof path, "%sp%u-s%u-%02u.png", kFrameDir, car_, arrivalStyle(), n);
+        if (showImageFile(this, kFrameModel, path) && !framesShown_) {
+            setBoolProperty(this, kFrameComponent, 3u, true);
+            framesShown_ = true;
+        }
+    }
+    void endArrival() {   // the still car again: with frames from files it is under the frame component all along
+        stillCar();
+        if (framesShown_) { setBoolProperty(this, kFrameComponent, 3u, false); framesShown_ = false; }
     }
     void loadSettings() {
         FILE* f = fopen(kSettingsFile, "r");
@@ -280,8 +345,8 @@ class ExhaustFlap : public bmw::PluginApp {
         pulsing_ = false;
         resting_ = true;
         arriving_ = false;
+        if (runtime_ || !arrives()) endArrival();
         if (arrives()) arrivalFrame(0u);
-        else stillCar();
         accent(kNone);
         otherAccentsOff();
     }
@@ -317,7 +382,7 @@ class ExhaustFlap : public bmw::PluginApp {
                 return;
             }
             arriving_ = false;
-            stillCar();
+            endArrival();
             transition(kAuto);
             return;
         }
@@ -427,7 +492,7 @@ class ExhaustFlap : public bmw::PluginApp {
         if (resting_) {
             resting_ = false;
             if (arrives()) arrive();
-            else { accent(kNone); stillCar(); transition(kAuto); }   // the plain car, then the state's accent fades in
+            else { accent(kNone); endArrival(); transition(kAuto); }   // the plain car, then the state's accent fades in
         } else if (arriving_) {
             ++anim_;   // back within kRestMs: carry on where it stopped, on a fresh chain
             tick();
@@ -447,7 +512,7 @@ public:
           frameMs_(40), pulseMs_(110), arriveMs_(80), autoOff_(1), pictures_(1), defaultStyle_(0), fade_(kFade),
           pulse_(kPulse), pulseOn_(true),
           car_(0), style_(0), edge_(0), arriving_(false), arriveAt_(0), resting_(true), ignition_(kIgnUnknown),
-          sinceProbe_(0), pending_(0), turnOnShown_(false), clearTag_(0) {
+          sinceProbe_(0), pending_(0), turnOnShown_(false), clearTag_(0), runtime_(false), framesShown_(false) {
         styleMask_[0] = styleMask_[1] = styleMask_[2] = styleMask_[3] = 0u;
     }
     virtual ~ExhaustFlap() { stopWorker(); }
