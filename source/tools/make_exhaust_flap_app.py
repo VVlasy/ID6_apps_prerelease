@@ -27,7 +27,7 @@ TILES = {56200: ("OPEN", False), 56201: ("OPEN", True), 56202: ("AUTO", False), 
          56204: ("CLOSED", False), 56205: ("CLOSED", True)}
 
 
-def png_bytes(image, full=False, on_black=False):
+def png_bytes(image, full=False, on_black=False, clear_left=0):
     """RGBA PNG with at most 256 distinct colours: the same format upstream ships, about half the bytes.
     full=True keeps every colour (photographic images band otherwise). on_black=True: blended onto the page's black and
     dithered to 256 colours, for pictures whose transparency is a fade (an arrival frame's soft edge would show steps in
@@ -36,6 +36,8 @@ def png_bytes(image, full=False, on_black=False):
     if on_black:
         flat = Image.new("RGB", image.size, (0, 0, 0)); flat.paste(image.convert("RGBA"), (0, 0), image.convert("RGBA"))
         flat = flat.quantize(colors=FRAME_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG).convert("RGBA")
+        if clear_left:   # nothing over what the page shows there (an arrival frame must not cover the buttons' right end)
+            flat.paste((0, 0, 0, 0), (0, 0, clear_left, flat.height))
         buffer = BytesIO(); flat.save(buffer, format="PNG", optimize=True)
         return buffer.getvalue()
     image = image.convert("RGBA")
@@ -340,6 +342,8 @@ from PIL import ImageFilter
 
 BW, BH = 600, 320                     # the placeholder car is drawn in these units
 RW, RH = 660, 352                     # the car image on the page (layout units)
+FRAME_CLEAR = 24                      # an arrival frame is empty this far in: the picture area starts 20 units left of
+                                      # the buttons' right end, and an opaque frame there cut their focus bar
 MARGIN = 90                           # room left of the car where an arriving car fades out before the text column; the
                                       # picture area is MARGIN + RW wide and the still car never reaches into it
 FADE, PULSE = 10, 8                   # glow images per picture: fade steps (open, closed) and breathing steps; fewer
@@ -381,13 +385,14 @@ def check_ids(root):
         seen[el.get("id")] = el.tag
 
 
-def edge_fade(img, left=MARGIN, right=0):
+def edge_fade(img, left=MARGIN, right=0, clear=0):
     """An arrival frame's left margin fades out, so a car entering the picture area never shows a straight cut. The
-    still car starts right of the margin, so it is never touched and nothing jumps when the arrival ends."""
+    still car starts right of the margin, so it is never touched and nothing jumps when the arrival ends. The first
+    `clear` columns stay empty (FRAME_CLEAR: the buttons reach that far into the picture area)."""
     w = img.width
     mask = Image.new("L", (w, 1), 255)
     for x in range(w):
-        a = min(1.0, x / float(left)) * (min(1.0, (w - 1 - x) / float(right)) if right else 1.0)
+        a = min(1.0, max(0.0, (x - clear) / float(left - clear))) * (min(1.0, (w - 1 - x) / float(right)) if right else 1.0)
         mask.putpixel((x, 0), int(255 * (a * a * (3 - 2 * a))))
     mask = mask.resize(img.size)
     out = img.copy(); out.putalpha(Image.composite(img.split()[3], Image.new("L", img.size, 0), mask))
@@ -634,7 +639,7 @@ def build_rear(args):
                         raise SystemExit("%s: %d frames, an arrival in the image archive has exactly %d" % (fdir, len(files), ARRIVE))
                     if not 2 <= len(files) <= MAX_FRAMES:
                         raise SystemExit("%s: %d frames, an arrival has 2..%d" % (fdir, len(files), MAX_FRAMES))
-                    frames[style] = [edge_fade(place(Image.open(os.path.join(fdir, f)))) for f in files]
+                    frames[style] = [edge_fade(place(Image.open(os.path.join(fdir, f))), clear=FRAME_CLEAR) for f in files]
         if args.fade and not args.static:                    # fade frames: only on request (they cost cache space)
             fade = []
             for i in range(ARRIVE):
@@ -738,7 +743,7 @@ def build_rear(args):
             for i, frame in enumerate(fr):
                 if args.frames_dir:                          # a file per frame, next to the plugin: no archive limit
                     Path(args.frames_dir).mkdir(parents=True, exist_ok=True)
-                    (Path(args.frames_dir) / ("p%d-s%d-%02d.png" % (n, style, i))).write_bytes(png_bytes(frame, on_black=True))
+                    (Path(args.frames_dir) / ("p%d-s%d-%02d.png" % (n, style, i))).write_bytes(png_bytes(frame, on_black=True, clear_left=FRAME_CLEAR))
                 else:
                     images[58340 + o + ARRIVE * style + i] = frame
                     on_black.add(58340 + o + ARRIVE * style + i)
@@ -759,7 +764,8 @@ def build_rear(args):
         raise SystemExit("image ids outside this app's range 58200..58699: %s" % outside[:5])
     with ZipFile(args.images, "w", ZIP_DEFLATED) as archive:
         for identifier, image in sorted(images.items()):
-            archive.writestr(f"{identifier}.png", png_bytes(image, full=identifier in photos, on_black=identifier in on_black))
+            archive.writestr(f"{identifier}.png", png_bytes(image, full=identifier in photos, on_black=identifier in on_black,
+                                                            clear_left=FRAME_CLEAR if identifier in on_black else 0))
     if args.settings:                                        # the page's defaults, installed as animation.txt
         # the same fade (0.4 s) and breathing loop (1.54 s) whatever the number of steps
         counts = {len(fr) for c in cars for fr in c[4].values()} or {ARRIVE}
